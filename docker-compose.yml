@@ -28,7 +28,6 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-admin@localhost}
     volumes:
       - ./infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - mausbot_edge:/run/openmausbot
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -36,10 +35,20 @@ services:
         condition: service_healthy
       web:
         condition: service_healthy
+    networks:
+      - agent_hub_public
+      - agent_hub_internal
+
+  mausbot-proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    volumes:
+      - ./infra/mausbot-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - mausbot_edge:/run/openmausbot
+    depends_on:
       mausbot:
         condition: service_started
     networks:
-      - agent_hub_public
       - agent_hub_internal
 
   web:
@@ -81,11 +90,10 @@ services:
       MAUSBOT_MODE: ${MAUSBOT_MODE:-fake}
       MAUSBOT_LIVE_ENABLED: ${MAUSBOT_LIVE_ENABLED:-false}
       MAUSBOT_CLI_PATH: ${MAUSBOT_CLI_PATH:-openmausbot}
-      OPENMAUSBOT_URL: ${OPENMAUSBOT_URL:-http://proxy:8799}
+      OPENMAUSBOT_URL: ${OPENMAUSBOT_URL:-http://mausbot-proxy:8799}
       OPENMAUSBOT_TOKEN_FILE: ${OPENMAUSBOT_TOKEN_FILE:-/run/secrets/openmausbot_token}
       MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
-    volumes:
-      - ./infra/secrets:/run/secrets:ro
+      MAUSBOT_TASK_TIMEOUT_MS: ${MAUSBOT_TASK_TIMEOUT_MS:-300000}
     depends_on:
       mongo:
         condition: service_healthy
@@ -113,11 +121,10 @@ services:
       MAUSBOT_MODE: ${MAUSBOT_MODE:-fake}
       MAUSBOT_LIVE_ENABLED: ${MAUSBOT_LIVE_ENABLED:-false}
       MAUSBOT_CLI_PATH: ${MAUSBOT_CLI_PATH:-openmausbot}
-      OPENMAUSBOT_URL: ${OPENMAUSBOT_URL:-http://proxy:8799}
+      OPENMAUSBOT_URL: ${OPENMAUSBOT_URL:-http://mausbot-proxy:8799}
       OPENMAUSBOT_TOKEN_FILE: ${OPENMAUSBOT_TOKEN_FILE:-/run/secrets/openmausbot_token}
       MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
-    volumes:
-      - ./infra/secrets:/run/secrets:ro
+      MAUSBOT_TASK_TIMEOUT_MS: ${MAUSBOT_TASK_TIMEOUT_MS:-300000}
     depends_on:
       mongo:
         condition: service_healthy
@@ -170,7 +177,6 @@ services:
     environment:
       OMB_PORT: '8799'
       OMB_TUNNEL_SOCKET: /run/openmausbot/http.sock
-      OMB_PUBLIC_URL: http://proxy:8799
       OMB_SERVER_NAME: ${OMB_SERVER_NAME:-agent-hub-mausbot}
     volumes:
       - mausbot_data:/data

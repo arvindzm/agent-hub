@@ -147,8 +147,14 @@ export class AgentModeService {
       if (task.latestRunId) {
         const run = await RunModel.findOne({ _id: task.latestRunId, ownerId });
         if (run) {
-          if (run.mausbotTaskId) {
-            await mausbotClient.interruptTask(run.mausbotTaskId).catch(() => undefined);
+          if (run.mausbotTaskId || run.mausbotThreadId) {
+            await mausbotClient
+              .interruptTask({
+                mausbotTaskId: run.mausbotTaskId ?? run.mausbotThreadId!,
+                botTarget: run.mausbotBotTarget ?? run.agentKey,
+                threadId: run.mausbotThreadId,
+              })
+              .catch(() => undefined);
           }
           run.status = 'cancelled';
           run.finishedAt = new Date();

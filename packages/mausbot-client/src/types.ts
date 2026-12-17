@@ -60,13 +60,31 @@ export interface SubmitMausBotTaskInput {
   runId: string;
   agentKey: AgentKey;
   prompt: string;
+  sendId?: string;
   simulateOutcome?: MausBotSimulationOutcome;
 }
 
 export interface SubmitMausBotTaskResult {
   status: 'accepted' | 'needs_setup';
   mausbotTaskId?: string;
+  botTarget?: string;
+  threadId?: string;
+  sinceMs?: number;
+  sendId?: string;
   needsSetupReason?: string;
+}
+
+export interface MausBotStatusQuery {
+  mausbotTaskId: string;
+  botTarget?: string;
+  threadId?: string;
+  sinceMs?: number;
+}
+
+export interface MausBotInterruptTarget {
+  mausbotTaskId: string;
+  botTarget?: string;
+  threadId?: string;
 }
 
 export interface MausBotApprovalRequest {
@@ -88,6 +106,9 @@ export type MausBotTaskState =
 
 export interface MausBotTaskStatusResult {
   mausbotTaskId: string;
+  threadId?: string;
+  sinceMs?: number;
+  jobState?: string;
   state: MausBotTaskState;
   progressLogs: Array<{
     timestamp: string;
@@ -118,7 +139,7 @@ export interface MausBotClient {
   listBots(): Promise<MausBotRecord[]>;
   reconcileBot(input: ReconcileBotInput): Promise<ReconcileBotResult>;
   submitTask(input: SubmitMausBotTaskInput): Promise<SubmitMausBotTaskResult>;
-  getTaskStatus(mausbotTaskId: string): Promise<MausBotTaskStatusResult>;
-  interruptTask(mausbotTaskId: string): Promise<InterruptMausBotTaskResult>;
+  getTaskStatus(target: string | MausBotStatusQuery): Promise<MausBotTaskStatusResult>;
+  interruptTask(target: string | MausBotInterruptTarget): Promise<InterruptMausBotTaskResult>;
   resumeAfterApproval?(input: ResumeMausBotTaskInput): Promise<MausBotTaskStatusResult>;
 }

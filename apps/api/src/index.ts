@@ -26,6 +26,7 @@ async function main() {
     serverUrl: config.OPENMAUSBOT_URL,
     tokenFile: config.OPENMAUSBOT_TOKEN_FILE,
     timeoutMs: config.MAUSBOT_REQUEST_TIMEOUT_MS,
+    taskTimeoutMs: config.MAUSBOT_TASK_TIMEOUT_MS,
   });
 
   const agentModeService = new AgentModeService(config.AGENT_LEASE_TTL_SECONDS, eventBus);

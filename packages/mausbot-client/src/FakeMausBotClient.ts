@@ -4,8 +4,10 @@ import type {
   MausBotApprovalRequest,
   MausBotClient,
   MausBotHealthResult,
+  MausBotInterruptTarget,
   MausBotRecord,
   MausBotSimulationOutcome,
+  MausBotStatusQuery,
   MausBotTaskState,
   MausBotTaskStatusResult,
   ReconcileBotInput,
@@ -139,10 +141,18 @@ export class FakeMausBotClient implements MausBotClient {
     };
 
     this.tasks.set(mausbotTaskId, task);
-    return { status: 'accepted', mausbotTaskId };
+    return {
+      status: 'accepted',
+      mausbotTaskId,
+      botTarget: input.agentKey,
+      threadId: `fake-thread-${input.runId}`,
+      sinceMs: Date.now(),
+      sendId: input.sendId ?? `send-${input.runId}`,
+    };
   }
 
-  async getTaskStatus(mausbotTaskId: string): Promise<MausBotTaskStatusResult> {
+  async getTaskStatus(target: string | MausBotStatusQuery): Promise<MausBotTaskStatusResult> {
+    const mausbotTaskId = typeof target === 'string' ? target : target.mausbotTaskId;
     const task = this.tasks.get(mausbotTaskId);
     if (!task) {
       return {
@@ -237,7 +247,8 @@ export class FakeMausBotClient implements MausBotClient {
     return this.snapshot(task);
   }
 
-  async interruptTask(mausbotTaskId: string): Promise<InterruptMausBotTaskResult> {
+  async interruptTask(target: string | MausBotInterruptTarget): Promise<InterruptMausBotTaskResult> {
+    const mausbotTaskId = typeof target === 'string' ? target : target.mausbotTaskId;
     const task = this.tasks.get(mausbotTaskId);
     if (!task) {
       return {

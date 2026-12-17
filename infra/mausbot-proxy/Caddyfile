@@ -1,0 +1,12 @@
+{
+  auto_https off
+}
+
+# Private-only internal proxy on agent_hub_internal (never published to host).
+# Proxies API/worker openmausbot CLI traffic to the MausBot Unix socket.
+http://:8799 {
+  reverse_proxy unix//run/openmausbot/http.sock {
+    flush_interval -1
+    header_up -Accept-Encoding
+  }
+}

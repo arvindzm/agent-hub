@@ -75,9 +75,14 @@ export interface RunLogEntry {
 export interface RunDTO {
   id: string;
   taskId: string;
-  agentKey: AgentKey;
+  agentKey: string;
   status: RunStatus;
   mausbotTaskId?: string;
+  mausbotBotTarget?: string;
+  mausbotThreadId?: string;
+  mausbotSinceMs?: number;
+  mausbotSendId?: string;
+  mausbotJobState?: string;
   output?: string;
   errorMessage?: string;
   logs: RunLogEntry[];

@@ -1,3 +1,8 @@
+secrets:
+  openmausbot_token:
+    # Read-only pairing token file stored outside Git on the VPS host.
+    file: ${OPENMAUSBOT_TOKEN_HOST_PATH:-/etc/agent-hub/openmausbot_token}
+
 services:
   proxy:
     environment:
@@ -10,7 +15,11 @@ services:
       APP_ORIGIN: https://${APP_DOMAIN}
       COOKIE_SECURE: 'true'
       COOKIE_SAME_SITE: strict
+    secrets:
+      - openmausbot_token
 
   worker:
     environment:
       NODE_ENV: production
+    secrets:
+      - openmausbot_token

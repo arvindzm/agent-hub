@@ -32,6 +32,10 @@ export interface WorkerStore {
   getRun(ownerId: string, runId: string): Promise<{
     id: string;
     mausbotTaskId?: string;
+    mausbotBotTarget?: string;
+    mausbotThreadId?: string;
+    mausbotSinceMs?: number;
+    mausbotSendId?: string;
     status: string;
   } | null>;
   transitionTaskAndRunAtomic(input: {
@@ -42,6 +46,11 @@ export interface WorkerStore {
     nextTaskStatus: TaskStatus;
     nextRunStatus: string;
     mausbotTaskId?: string;
+    mausbotBotTarget?: string;
+    mausbotThreadId?: string;
+    mausbotSinceMs?: number;
+    mausbotSendId?: string;
+    mausbotJobState?: string;
     output?: string;
     errorMessage?: string;
     requiresApproval?: boolean;
@@ -107,69 +116,103 @@ export async function processWorkerJob(
     return;
   }
 
-  if (task.status !== 'queued') {
-    return;
-  }
+  let mausbotTaskId = run.mausbotTaskId;
+  let botTarget = run.mausbotBotTarget ?? task.assignedAgentKey;
+  let threadId = run.mausbotThreadId;
+  let sinceMs = run.mausbotSinceMs;
 
-  assertTaskTransition('queued', 'running');
+  if (task.status === 'running' && (threadId || mausbotTaskId)) {
+    // Worker restart recovery: resume status checking from persisted MongoDB identifiers
+    await store.writeAudit({
+      ownerId: job.ownerId,
+      action: 'worker.recovered_running_task',
+      targetType: 'task',
+      targetId: task.id,
+      metadata: { runId: run.id, threadId, mausbotTaskId },
+    });
+  } else {
+    if (task.status !== 'queued') {
+      return;
+    }
 
-  const submitted = await mausbotClient.submitTask({
-    taskId: task.id,
-    runId: run.id,
-    agentKey: task.assignedAgentKey,
-    prompt: task.prompt,
-    simulateOutcome: task.simulateOutcome,
-  });
+    assertTaskTransition('queued', 'running');
 
-  if (submitted.status === 'needs_setup' || !submitted.mausbotTaskId) {
-    assertTaskTransition('queued', 'failed');
-    await store.transitionTaskAndRunAtomic({
+    const submitted = await mausbotClient.submitTask({
+      taskId: task.id,
+      runId: run.id,
+      agentKey: task.assignedAgentKey,
+      prompt: task.prompt,
+      sendId: run.mausbotSendId ?? `ah-${run.id}`,
+      simulateOutcome: task.simulateOutcome,
+    });
+
+    if (submitted.status === 'needs_setup' || !submitted.mausbotTaskId) {
+      assertTaskTransition('queued', 'failed');
+      await store.transitionTaskAndRunAtomic({
+        ownerId: job.ownerId,
+        taskId: task.id,
+        runId: run.id,
+        expectedTaskStatus: 'queued',
+        nextTaskStatus: 'failed',
+        nextRunStatus: 'failed',
+        errorMessage:
+          submitted.needsSetupReason ?? 'MausBot client is not configured for live execution.',
+        finishedAt: new Date(),
+      });
+      await store.writeAudit({
+        ownerId: job.ownerId,
+        action: 'worker.needs_setup',
+        targetType: 'task',
+        targetId: task.id,
+        metadata: { reason: submitted.needsSetupReason },
+      });
+      return;
+    }
+
+    mausbotTaskId = submitted.mausbotTaskId;
+    botTarget = submitted.botTarget ?? task.assignedAgentKey;
+    threadId = submitted.threadId;
+    sinceMs = submitted.sinceMs;
+
+    const claimed = await store.transitionTaskAndRunAtomic({
       ownerId: job.ownerId,
       taskId: task.id,
       runId: run.id,
       expectedTaskStatus: 'queued',
-      nextTaskStatus: 'failed',
-      nextRunStatus: 'failed',
-      errorMessage:
-        submitted.needsSetupReason ?? 'MausBot client is not configured for live execution.',
-      finishedAt: new Date(),
+      nextTaskStatus: 'running',
+      nextRunStatus: 'running',
+      mausbotTaskId,
+      mausbotBotTarget: botTarget,
+      mausbotThreadId: threadId,
+      mausbotSinceMs: sinceMs,
+      mausbotSendId: submitted.sendId,
+      startedAt: new Date(),
     });
-    await store.writeAudit({
-      ownerId: job.ownerId,
-      action: 'worker.needs_setup',
-      targetType: 'task',
-      targetId: task.id,
-      metadata: { reason: submitted.needsSetupReason },
+
+    if (!claimed) {
+      return;
+    }
+
+    await store.publishEvent(job.ownerId, {
+      type: 'task.updated',
+      timestamp: new Date().toISOString(),
+      payload: { taskId: task.id, runId: run.id, status: 'running' },
     });
-    return;
   }
 
-  const claimed = await store.transitionTaskAndRunAtomic({
-    ownerId: job.ownerId,
-    taskId: task.id,
-    runId: run.id,
-    expectedTaskStatus: 'queued',
-    nextTaskStatus: 'running',
-    nextRunStatus: 'running',
-    mausbotTaskId: submitted.mausbotTaskId,
-    startedAt: new Date(),
-  });
+  const activeTaskId = mausbotTaskId ?? threadId!;
 
-  if (!claimed) {
-    return;
-  }
-
-  await store.publishEvent(job.ownerId, {
-    type: 'task.updated',
-    timestamp: new Date().toISOString(),
-    payload: { taskId: task.id, runId: run.id, status: 'running' },
-  });
-
-  // Poll MausBot adapter until terminal state or waiting_for_approval
+  // Poll/wait on MausBot adapter until terminal state or waiting_for_approval
   for (let i = 0; i < 30; i += 1) {
     const stillValid = await store.isOwnerLeaseValid(job.ownerId);
     if (!stillValid) {
-      await mausbotClient.interruptTask(submitted.mausbotTaskId).catch(() => undefined);
+      await mausbotClient
+        .interruptTask({
+          mausbotTaskId: activeTaskId,
+          botTarget,
+          threadId,
+        })
+        .catch(() => undefined);
       assertTaskTransition('running', 'cancelled');
       await store.transitionTaskAndRunAtomic({
         ownerId: job.ownerId,
@@ -190,7 +233,12 @@ export async function processWorkerJob(
       return;
     }
 
-    const status = await mausbotClient.getTaskStatus(submitted.mausbotTaskId);
+    const status = await mausbotClient.getTaskStatus({
+      mausbotTaskId: activeTaskId,
+      botTarget,
+      threadId,
+      sinceMs,
+    });
 
     if (status.state === 'waiting_for_approval' && status.approvalRequest) {
       assertTaskTransition('running', 'waiting_for_approval');
@@ -215,6 +263,7 @@ export async function processWorkerJob(
         expectedTaskStatus: 'running',
         nextTaskStatus: 'waiting_for_approval',
         nextRunStatus: 'waiting_for_approval',
+        mausbotJobState: status.jobState,
         requiresApproval: true,
         logs: status.progressLogs,
       });

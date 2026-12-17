@@ -214,25 +214,33 @@ describe('LiveMausBotClient (Option 1 CLI control)', () => {
     expect(health.providers).toEqual({ codex: false, claude: true });
   });
 
-  it('reports ready and handles native approval exit code 3 + interruption via documented CLI', async () => {
-    const calls: string[][] = [];
+  it('dispatches via non-blocking send, waits with thread/since and long timeout, and interrupts via thread --tree', async () => {
+    const calls: Array<{ args: string[]; timeoutMs: number }> = [];
     const client = new LiveMausBotClient({
       enabled: true,
       cliPath: 'openmausbot',
-      serverUrl: 'http://proxy:8799',
+      serverUrl: 'http://mausbot-proxy:8799',
       tokenFile: '/run/secrets/openmausbot_token',
-      timeoutMs: 1000,
+      timeoutMs: 10_000,
+      taskTimeoutMs: 300_000,
       probeServerHealth: async () => true,
       hasTokenFile: async () => true,
-      cliRunner: async (_bin, args) => {
-        calls.push(args);
+      cliRunner: async (_bin, args, timeoutMs) => {
+        calls.push({ args, timeoutMs });
         if (args[0] === '--version') return { stdout: '0.1.209', stderr: '', exitCode: 0 };
         if (args[0] === 'doctor') return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
         if (args[0] === 'models') {
           return { stdout: JSON.stringify({ models: ['codex/gpt-5', 'claude/sonnet'] }), stderr: '', exitCode: 0 };
         }
-        if (args[0] === 'run') {
-          return { stdout: JSON.stringify({ message: 'Approve browser?' }), stderr: '', exitCode: 3 };
+        if (args[0] === 'send') {
+          return {
+            stdout: JSON.stringify({ ok: true, threadId: 'thr-real-99', since: 1734400000000 }),
+            stderr: '',
+            exitCode: 0,
+          };
+        }
+        if (args[0] === 'wait') {
+          return { stdout: JSON.stringify({ state: 'needs-input', message: 'Approve browser?' }), stderr: '', exitCode: 3 };
         }
         if (args[0] === 'interrupt') {
           return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
@@ -250,15 +258,45 @@ describe('LiveMausBotClient (Option 1 CLI control)', () => {
       runId: 'r6',
       agentKey: 'manager',
       prompt: 'Research docs',
+      sendId: 'ah-r6',
     });
     expect(submitted.status).toBe('accepted');
+    expect(submitted.threadId).toBe('thr-real-99');
+    expect(submitted.sinceMs).toBe(1734400000000);
+    expect(submitted.botTarget).toBe('manager');
+    expect(submitted.sendId).toBe('ah-r6');
 
-    const status = await client.getTaskStatus(submitted.mausbotTaskId!);
+    const sendCall = calls.find((c) => c.args[0] === 'send');
+    expect(sendCall?.args).toContain('--task');
+    expect(sendCall?.args).toContain('new');
+    expect(sendCall?.args).toContain('--send-id');
+    expect(sendCall?.args).toContain('ah-r6');
+
+    const status = await client.getTaskStatus({
+      mausbotTaskId: submitted.mausbotTaskId!,
+      threadId: submitted.threadId,
+      sinceMs: submitted.sinceMs,
+    });
     expect(status.state).toBe('waiting_for_approval');
     expect(status.approvalRequest?.nativeApprovalUnsupported).toBe(true);
 
-    const interrupted = await client.interruptTask(submitted.mausbotTaskId!);
+    const waitCall = calls.find((c) => c.args[0] === 'wait');
+    expect(waitCall?.timeoutMs).toBe(300_000);
+    expect(waitCall?.args).toContain('--thread');
+    expect(waitCall?.args).toContain('thr-real-99');
+    expect(waitCall?.args).toContain('--since');
+    expect(waitCall?.args).toContain('1734400000000');
+
+    const interrupted = await client.interruptTask({
+      mausbotTaskId: submitted.mausbotTaskId!,
+      threadId: submitted.threadId,
+      botTarget: submitted.botTarget,
+    });
     expect(interrupted.status).toBe('interrupted');
-    expect(calls.some((c) => c[0] === 'interrupt' && c.includes('--tree') && c.includes('--token-file'))).toBe(true);
+    const intCall = calls.find((c) => c.args[0] === 'interrupt');
+    expect(intCall?.args).toContain('--thread');
+    expect(intCall?.args).toContain('thr-real-99');
+    expect(intCall?.args).toContain('--tree');
+    expect(JSON.stringify(calls)).not.toContain('omb_sess_');
   });
 });

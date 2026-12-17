@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import type {
   InterruptMausBotTaskResult,
   MausBotClient,
   MausBotHealthResult,
+  MausBotInterruptTarget,
   MausBotRecord,
+  MausBotStatusQuery,
   MausBotTaskStatusResult,
   ReconcileBotInput,
   ReconcileBotResult,
@@ -34,6 +35,7 @@ export interface LiveMausBotConfig {
   serverUrl: string;
   tokenFile: string;
   timeoutMs: number;
+  taskTimeoutMs?: number;
   cliRunner?: CliRunner;
   probeServerHealth?: (serverUrl: string) => Promise<boolean>;
   hasTokenFile?: (tokenFile: string) => Promise<boolean>;
@@ -75,33 +77,26 @@ const defaultHasTokenFile = async (tokenFile: string): Promise<boolean> => {
   }
 };
 
-interface LiveRunRecord {
-  mausbotTaskId: string;
-  agentKey: string;
-  result: MausBotTaskStatusResult;
-}
-
 /**
  * LiveMausBotClient using only documented `openmausbot` headless CLI commands
- * against the private internal OpenMausBot URL (`http://proxy:8799` -> Unix socket)
+ * against the private internal `mausbot-proxy` URL (`http://mausbot-proxy:8799` -> Unix socket)
  * with a read-only mounted pairing token file (`--token-file`).
  *
- * - Never uses `openmausbot account status` (that is for Cloud/Tunnel).
- * - Never runs `codex login status` or `claude auth status` in API/worker.
- * - Never invents HTTP endpoints or reads/writes OpenMausBot internal storage.
- * - Never logs, prints, or persists the pairing token.
+ * Stateless across restarts: all OpenMausBot identifiers (botTarget, threadId,
+ * sinceMs, sendId) are returned to the worker and persisted durably in MongoDB.
  */
 export class LiveMausBotClient implements MausBotClient {
   public readonly mode = 'live' as const;
   private readonly runCli: CliRunner;
   private readonly probeServer: (url: string) => Promise<boolean>;
   private readonly checkTokenFile: (path: string) => Promise<boolean>;
-  private readonly trackedRuns = new Map<string, LiveRunRecord>();
+  private readonly taskTimeoutMs: number;
 
   constructor(private readonly config: LiveMausBotConfig) {
     this.runCli = config.cliRunner ?? defaultCliRunner;
     this.probeServer = config.probeServerHealth ?? defaultProbeServerHealth;
     this.checkTokenFile = config.hasTokenFile ?? defaultHasTokenFile;
+    this.taskTimeoutMs = config.taskTimeoutMs ?? 300_000;
   }
 
   async health(): Promise<MausBotHealthResult> {
@@ -139,9 +134,9 @@ export class LiveMausBotClient implements MausBotClient {
         readiness: 'engine_unavailable',
         canDispatch: false,
         version,
-        message: 'OpenMausBot server is not reachable via the private internal proxy socket.',
+        message: 'OpenMausBot server is not reachable via the private mausbot-proxy socket.',
         needsSetupReason:
-          'Verify the mausbot service is healthy and sharing mausbot_edge:/run/openmausbot with proxy.',
+          'Verify mausbot and mausbot-proxy are healthy and sharing mausbot_edge:/run/openmausbot.',
       };
     }
 
@@ -313,7 +308,9 @@ export class LiveMausBotClient implements MausBotClient {
 
     const bots = await this.listBots();
     const match = bots.find(
-      (b) => b.agentKey === input.agentKey.toLowerCase() || b.name.toLowerCase() === input.name.toLowerCase(),
+      (b) =>
+        b.agentKey === input.agentKey.toLowerCase() ||
+        b.name.toLowerCase() === input.name.toLowerCase(),
     );
     if (!match) {
       return {
@@ -325,6 +322,10 @@ export class LiveMausBotClient implements MausBotClient {
     return { status: 'ok', bot: match };
   }
 
+  /**
+   * Non-blocking task dispatch using `openmausbot send TARGET TEXT --task new --send-id ID --json`.
+   * Returns real persisted OpenMausBot thread/since/sendId metadata for MongoDB storage.
+   */
   async submitTask(input: SubmitMausBotTaskInput): Promise<SubmitMausBotTaskResult> {
     const ready = await this.health();
     if (!ready.canDispatch) {
@@ -334,203 +335,199 @@ export class LiveMausBotClient implements MausBotClient {
       };
     }
 
-    // Single App Only v1 rule: restrict to safe/read-only text, planning, research, and summarisation.
     const safePrompt = `[Agent Hub v1 Safe Scope: text, planning, research, and summarisation only — do not perform external writes, browser actions, or file mutations]\n\n${input.prompt}`;
-    const mausbotTaskId = `omb-task-${randomUUID()}`;
+    const sendId = input.sendId ?? `ah-${input.runId}`;
+    const sinceMs = Date.now();
 
     const res = await this.runCli(
       this.config.cliPath,
       [
-        'run',
+        'send',
         input.agentKey,
         safePrompt,
+        '--task',
+        'new',
+        '--send-id',
+        sendId,
         '--url',
         this.config.serverUrl,
         '--token-file',
         this.config.tokenFile,
-        '--on-input',
-        'exit',
         '--json',
       ],
       this.config.timeoutMs,
     );
 
     const parsed = safeJsonParse(res.stdout);
-    const now = new Date().toISOString();
-
-    if (res.exitCode === 3) {
-      // OpenMausBot exited because a native approval or user-input card is waiting.
-      // MCP/CLI v1 cannot grant native MausBot approvals; mark unsupported and never auto-resume.
-      this.trackedRuns.set(mausbotTaskId, {
-        mausbotTaskId,
-        agentKey: input.agentKey,
-        result: {
-          mausbotTaskId,
-          state: 'waiting_for_approval',
-          progressLogs: [
-            {
-              timestamp: now,
-              level: 'warn',
-              message:
-                'OpenMausBot requested native approval/user input, which is unsupported in Agent Hub v1.',
-            },
-          ],
-          approvalRequest: {
-            action: 'openmausbot_native_approval',
-            risk: 'high',
-            reason:
-              'Native OpenMausBot approvals cannot be granted via Agent Hub v1 (MCP/CLI v1 boundary). Deny or cancel this task.',
-            payloadSummary: String(parsed?.message ?? parsed?.error ?? 'Native approval card'),
-            nativeApprovalUnsupported: true,
-          },
-        },
-      });
-      return { status: 'accepted', mausbotTaskId };
-    }
-
     if (res.exitCode !== 0 || parsed?.ok === false) {
-      this.trackedRuns.set(mausbotTaskId, {
-        mausbotTaskId,
-        agentKey: input.agentKey,
-        result: {
-          mausbotTaskId,
-          state: 'failed',
-          progressLogs: [
-            {
-              timestamp: now,
-              level: 'error',
-              message: String(parsed?.error ?? res.stderr ?? 'OpenMausBot run failed'),
-            },
-          ],
-          errorMessage: String(parsed?.error ?? res.stderr ?? 'OpenMausBot run failed'),
-        },
-      });
-      return { status: 'accepted', mausbotTaskId };
+      return {
+        status: 'needs_setup',
+        needsSetupReason: String(
+          parsed?.error ?? (res.stderr.trim() || 'OpenMausBot non-blocking send failed'),
+        ),
+      };
     }
 
-    this.trackedRuns.set(mausbotTaskId, {
-      mausbotTaskId,
-      agentKey: input.agentKey,
-      result: {
-        mausbotTaskId,
-        state: 'completed',
-        progressLogs: [
-          {
-            timestamp: now,
-            level: 'info',
-            message: `OpenMausBot completed safe task for "${input.agentKey}".`,
-          },
-        ],
-        output: String(parsed?.reply ?? parsed?.output ?? res.stdout.trim()),
-      },
-    });
+    const threadId = extractThreadId(parsed);
+    if (!threadId) {
+      return {
+        status: 'needs_setup',
+        needsSetupReason: 'OpenMausBot send did not return a valid thread/conversation ID.',
+      };
+    }
 
-    return { status: 'accepted', mausbotTaskId };
+    const parsedSince =
+      typeof parsed?.since === 'number'
+        ? parsed.since
+        : typeof parsed?.at === 'number'
+          ? parsed.at
+          : sinceMs;
+
+    return {
+      status: 'accepted',
+      mausbotTaskId: threadId,
+      botTarget: input.agentKey,
+      threadId,
+      sinceMs: parsedSince,
+      sendId,
+    };
   }
 
-  async getTaskStatus(mausbotTaskId: string): Promise<MausBotTaskStatusResult> {
-    const tracked = this.trackedRuns.get(mausbotTaskId);
-    if (tracked) {
-      return tracked.result;
-    }
+  /**
+   * Waits for/polls the real OpenMausBot thread using `openmausbot wait --thread ID --since MS --json`
+   * with the configured long task timeout (`taskTimeoutMs`).
+   */
+  async getTaskStatus(target: string | MausBotStatusQuery): Promise<MausBotTaskStatusResult> {
+    const query: MausBotStatusQuery =
+      typeof target === 'string' ? { mausbotTaskId: target, threadId: target } : target;
+    const threadId = query.threadId ?? query.mausbotTaskId;
+    const waitSeconds = Math.max(5, Math.ceil(this.taskTimeoutMs / 1000));
 
-    const res = await this.runCli(
-      this.config.cliPath,
-      [
-        'wait',
-        '--task',
-        mausbotTaskId,
-        '--url',
-        this.config.serverUrl,
-        '--token-file',
-        this.config.tokenFile,
-        '--json',
-      ],
-      this.config.timeoutMs,
-    );
+    const args = [
+      'wait',
+      '--thread',
+      threadId,
+      ...(query.sinceMs !== undefined ? ['--since', String(query.sinceMs)] : []),
+      '--timeout',
+      `${waitSeconds}s`,
+      '--on-input',
+      'exit',
+      '--url',
+      this.config.serverUrl,
+      '--token-file',
+      this.config.tokenFile,
+      '--json',
+    ];
 
+    const res = await this.runCli(this.config.cliPath, args, this.taskTimeoutMs);
     const parsed = safeJsonParse(res.stdout);
     const now = new Date().toISOString();
+    const jobState = typeof parsed?.state === 'string' ? parsed.state : undefined;
 
-    if (res.exitCode === 3) {
+    if (res.exitCode === 3 || jobState === 'needs-input') {
       return {
-        mausbotTaskId,
+        mausbotTaskId: threadId,
+        threadId,
+        sinceMs: query.sinceMs,
+        jobState: jobState ?? 'needs-input',
         state: 'waiting_for_approval',
         progressLogs: [
           {
             timestamp: now,
             level: 'warn',
-            message: 'Native OpenMausBot approval/user-input required (unsupported in Agent Hub v1).',
+            message:
+              'Native OpenMausBot approval/user-input required, which is unsupported in Agent Hub v1.',
           },
         ],
         approvalRequest: {
           action: 'openmausbot_native_approval',
           risk: 'high',
           reason:
-            'Native OpenMausBot approvals cannot be granted via Agent Hub v1 (MCP/CLI v1 boundary).',
-          payloadSummary: String(parsed?.message ?? 'Native approval card'),
+            'Native OpenMausBot approvals cannot be granted via Agent Hub v1 (Single App Only / MCP v1 boundary). Deny or cancel this task.',
+          payloadSummary: String(parsed?.message ?? parsed?.error ?? 'Native approval card'),
           nativeApprovalUnsupported: true,
         },
       };
     }
 
-    if (res.exitCode !== 0 || parsed?.ok === false) {
+    if (res.exitCode !== 0 || parsed?.ok === false || jobState === 'failed' || jobState === 'stalled' || jobState === 'timed-out') {
       return {
-        mausbotTaskId,
+        mausbotTaskId: threadId,
+        threadId,
+        sinceMs: query.sinceMs,
+        jobState: jobState ?? 'failed',
         state: 'failed',
-        progressLogs: [],
-        errorMessage: String(parsed?.error ?? res.stderr ?? 'Failed to poll OpenMausBot task'),
+        progressLogs: [
+          {
+            timestamp: now,
+            level: 'error',
+            message: String(parsed?.error ?? (res.stderr.trim() || 'OpenMausBot job failed')),
+          },
+        ],
+        errorMessage: String(parsed?.error ?? (res.stderr.trim() || 'OpenMausBot job failed')),
       };
     }
 
     return {
-      mausbotTaskId,
+      mausbotTaskId: threadId,
+      threadId,
+      sinceMs: query.sinceMs,
+      jobState: jobState ?? 'completed',
       state: 'completed',
       progressLogs: [
-        { timestamp: now, level: 'info', message: 'OpenMausBot task completed.' },
+        {
+          timestamp: now,
+          level: 'info',
+          message: `OpenMausBot thread ${threadId} completed.`,
+        },
       ],
       output: String(parsed?.reply ?? parsed?.output ?? res.stdout.trim()),
     };
   }
 
-  async interruptTask(mausbotTaskId: string): Promise<InterruptMausBotTaskResult> {
+  /**
+   * Interrupts the real persisted OpenMausBot thread (and teammate tree) via
+   * `openmausbot interrupt --thread ID --tree --json`.
+   */
+  async interruptTask(target: string | MausBotInterruptTarget): Promise<InterruptMausBotTaskResult> {
+    const info: MausBotInterruptTarget =
+      typeof target === 'string' ? { mausbotTaskId: target, threadId: target } : target;
     const hasToken = await this.checkTokenFile(this.config.tokenFile);
     if (!this.config.enabled || !hasToken) {
       return {
-        mausbotTaskId,
+        mausbotTaskId: info.mausbotTaskId,
         status: 'needs_setup',
-        message: 'Live OpenMausBot interruption requires MAUSBOT_LIVE_ENABLED=true and a paired token file.',
+        message:
+          'Live OpenMausBot interruption requires MAUSBOT_LIVE_ENABLED=true and a paired token file.',
       };
     }
 
-    const res = await this.runCli(
-      this.config.cliPath,
-      [
-        'interrupt',
-        '--task',
-        mausbotTaskId,
-        '--tree',
-        '--url',
-        this.config.serverUrl,
-        '--token-file',
-        this.config.tokenFile,
-        '--json',
-      ],
-      this.config.timeoutMs,
-    );
+    const args = [
+      'interrupt',
+      ...(info.threadId
+        ? ['--thread', info.threadId]
+        : [info.botTarget ?? info.mausbotTaskId]),
+      '--tree',
+      '--url',
+      this.config.serverUrl,
+      '--token-file',
+      this.config.tokenFile,
+      '--json',
+    ];
 
+    const res = await this.runCli(this.config.cliPath, args, this.config.timeoutMs);
     if (res.exitCode !== 0) {
       return {
-        mausbotTaskId,
+        mausbotTaskId: info.mausbotTaskId,
         status: 'not_found',
-        message: res.stderr.trim() || `Interrupt failed for ${mausbotTaskId}.`,
+        message: res.stderr.trim() || `Interrupt failed for ${info.threadId ?? info.mausbotTaskId}.`,
       };
     }
 
     return {
-      mausbotTaskId,
+      mausbotTaskId: info.mausbotTaskId,
       status: 'interrupted',
-      message: `Interrupted OpenMausBot task ${mausbotTaskId}.`,
+      message: `Interrupted OpenMausBot thread ${info.threadId ?? info.mausbotTaskId} (--tree).`,
     };
   }
 }
@@ -541,4 +538,21 @@ function safeJsonParse(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function extractThreadId(parsed: Record<string, unknown> | null): string | undefined {
+  if (!parsed) return undefined;
+  if (typeof parsed.threadId === 'string' && parsed.threadId) return parsed.threadId;
+  if (typeof parsed.conversationId === 'string' && parsed.conversationId) {
+    return parsed.conversationId;
+  }
+  if (typeof parsed.taskId === 'string' && parsed.taskId) return parsed.taskId;
+  if (
+    parsed.thread &&
+    typeof parsed.thread === 'object' &&
+    typeof (parsed.thread as Record<string, unknown>).id === 'string'
+  ) {
+    return (parsed.thread as Record<string, unknown>).id as string;
+  }
+  return undefined;
 }

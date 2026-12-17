@@ -33,6 +33,11 @@ function toRunDTO(run: RunDocument) {
     agentKey: run.agentKey,
     status: run.status,
     mausbotTaskId: run.mausbotTaskId,
+    mausbotBotTarget: run.mausbotBotTarget,
+    mausbotThreadId: run.mausbotThreadId,
+    mausbotSinceMs: run.mausbotSinceMs,
+    mausbotSendId: run.mausbotSendId,
+    mausbotJobState: run.mausbotJobState,
     output: run.output,
     errorMessage: run.errorMessage,
     logs: run.logs,
@@ -221,8 +226,14 @@ export function createTasksRouter(deps: TasksRouterDeps): Router {
       if (task.latestRunId) {
         const run = await RunModel.findOne({ _id: task.latestRunId, ownerId });
         if (run) {
-          if (run.mausbotTaskId) {
-            await deps.mausbotClient.interruptTask(run.mausbotTaskId).catch(() => undefined);
+          if (run.mausbotTaskId || run.mausbotThreadId) {
+            await deps.mausbotClient
+              .interruptTask({
+                mausbotTaskId: run.mausbotTaskId ?? run.mausbotThreadId!,
+                botTarget: run.mausbotBotTarget ?? run.agentKey,
+                threadId: run.mausbotThreadId,
+              })
+              .catch(() => undefined);
           }
           run.status = 'cancelled';
           run.finishedAt = new Date();

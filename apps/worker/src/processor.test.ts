@@ -6,11 +6,18 @@ import { processWorkerJob, type WorkerStore } from './processor.js';
 function createMemoryStore(options: {
   leaseValid?: boolean;
   initialTaskStatus?: TaskStatus;
+  initialMausbotTaskId?: string;
+  initialMausbotThreadId?: string;
+  initialMausbotSinceMs?: number;
   simulateOutcome?: 'success' | 'failure' | 'approval_required' | 'cancel';
   nativeUnsupported?: boolean;
 }) {
   let taskStatus: TaskStatus = options.initialTaskStatus ?? 'queued';
-  let mausbotTaskId: string | undefined;
+  let mausbotTaskId: string | undefined = options.initialMausbotTaskId;
+  let mausbotThreadId: string | undefined = options.initialMausbotThreadId;
+  let mausbotSinceMs: number | undefined = options.initialMausbotSinceMs;
+  let mausbotBotTarget: string | undefined;
+  let mausbotSendId: string | undefined;
   let approvalStatus: 'pending' | 'approved' | 'denied' | 'executed' = 'pending';
   const audits: string[] = [];
   let approvalIdSeq = 0;
@@ -29,12 +36,24 @@ function createMemoryStore(options: {
       };
     },
     async getRun() {
-      return { id: 'run-1', mausbotTaskId, status: taskStatus };
+      return {
+        id: 'run-1',
+        mausbotTaskId,
+        mausbotThreadId,
+        mausbotSinceMs,
+        mausbotBotTarget,
+        mausbotSendId,
+        status: taskStatus,
+      };
     },
     async transitionTaskAndRunAtomic(input) {
       if (taskStatus !== input.expectedTaskStatus) return false;
       taskStatus = input.nextTaskStatus;
       if (input.mausbotTaskId) mausbotTaskId = input.mausbotTaskId;
+      if (input.mausbotThreadId) mausbotThreadId = input.mausbotThreadId;
+      if (input.mausbotSinceMs) mausbotSinceMs = input.mausbotSinceMs;
+      if (input.mausbotBotTarget) mausbotBotTarget = input.mausbotBotTarget;
+      if (input.mausbotSendId) mausbotSendId = input.mausbotSendId;
       return true;
     },
     async createApproval() {
@@ -206,5 +225,40 @@ describe('worker processor', () => {
 
     expect(mem.getTaskStatus()).toBe('waiting_for_approval');
     expect(mem.audits).toContain('approval.native_unsupported_blocked');
+  });
+
+  it('recovers in-flight running task after worker restart using persisted thread metadata', async () => {
+    const client = new FakeMausBotClient();
+    const submitted = await client.submitTask({
+      taskId: 'task-1',
+      runId: 'run-1',
+      agentKey: 'research',
+      prompt: 'Persist across restart',
+      simulateOutcome: 'success',
+    });
+
+    const mem = createMemoryStore({
+      leaseValid: true,
+      initialTaskStatus: 'running',
+      initialMausbotTaskId: submitted.mausbotTaskId,
+      initialMausbotThreadId: submitted.threadId,
+      initialMausbotSinceMs: submitted.sinceMs,
+    });
+
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'research',
+        action: 'execute',
+      },
+      mem.store,
+      client,
+      5,
+    );
+
+    expect(mem.audits).toContain('worker.recovered_running_task');
+    expect(mem.getTaskStatus()).toBe('completed');
   });
 });

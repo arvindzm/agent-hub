@@ -85,9 +85,12 @@ docker compose exec mausbot openmausbot doctor --data
 # 2. Mint a one-time pairing code inside the private mausbot container
 docker compose exec mausbot openmausbot pair
 
-# 3. Exchange the pairing code for a read-only token file (never commit to Git or .env)
-docker compose exec -T api openmausbot connect http://proxy:8799 --code <PAIR_CODE> --out /tmp/openmausbot_token
-# Move/save the token on the host at ./infra/secrets/openmausbot_token with chmod 0600
+# 3. Exchange the pairing code for a read-only token file outside Git (mounted via Docker Compose secrets)
+sudo install -d -m 0700 /etc/agent-hub
+docker compose exec -T api openmausbot connect http://mausbot-proxy:8799 --code <PAIR_CODE> --out /tmp/openmausbot_token
+docker compose cp api:/tmp/openmausbot_token /etc/agent-hub/openmausbot_token
+docker compose exec -T api rm -f /tmp/openmausbot_token
+sudo chmod 0400 /etc/agent-hub/openmausbot_token
 
 # 4. Sign in to provider engines inside the private mausbot container
 # (credentials persist in mausbot_data:/data)

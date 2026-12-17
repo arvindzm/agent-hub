@@ -24,12 +24,3 @@
     reverse_proxy web:8080
   }
 }
-
-# Private-only internal listener on agent_hub_internal (never published to host).
-# Proxies API/worker openmausbot CLI/MCP traffic to the MausBot Unix socket.
-http://:8799 {
-  reverse_proxy unix//run/openmausbot/http.sock {
-    flush_interval -1
-    header_up -Accept-Encoding
-  }
-}

@@ -1,4 +1,4 @@
-import { Worker } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import mongoose from 'mongoose';
 import { redactSensitive, type StreamEvent } from '@agent-hub/shared';
@@ -31,6 +31,7 @@ async function main() {
     serverUrl: config.OPENMAUSBOT_URL,
     tokenFile: config.OPENMAUSBOT_TOKEN_FILE,
     timeoutMs: config.MAUSBOT_REQUEST_TIMEOUT_MS,
+    taskTimeoutMs: config.MAUSBOT_TASK_TIMEOUT_MS,
   });
 
   const store: WorkerStore = {
@@ -66,6 +67,10 @@ async function main() {
       return {
         id: String(r._id),
         mausbotTaskId: r.mausbotTaskId,
+        mausbotBotTarget: r.mausbotBotTarget,
+        mausbotThreadId: r.mausbotThreadId,
+        mausbotSinceMs: r.mausbotSinceMs,
+        mausbotSendId: r.mausbotSendId,
         status: r.status,
       };
     },
@@ -87,6 +92,11 @@ async function main() {
 
       const runUpdate: Record<string, unknown> = { status: input.nextRunStatus };
       if (input.mausbotTaskId !== undefined) runUpdate.mausbotTaskId = input.mausbotTaskId;
+      if (input.mausbotBotTarget !== undefined) runUpdate.mausbotBotTarget = input.mausbotBotTarget;
+      if (input.mausbotThreadId !== undefined) runUpdate.mausbotThreadId = input.mausbotThreadId;
+      if (input.mausbotSinceMs !== undefined) runUpdate.mausbotSinceMs = input.mausbotSinceMs;
+      if (input.mausbotSendId !== undefined) runUpdate.mausbotSendId = input.mausbotSendId;
+      if (input.mausbotJobState !== undefined) runUpdate.mausbotJobState = input.mausbotJobState;
       if (input.output !== undefined) runUpdate.output = input.output;
       if (input.errorMessage !== undefined) runUpdate.errorMessage = input.errorMessage;
       if (input.logs !== undefined) runUpdate.logs = input.logs;
@@ -158,6 +168,24 @@ async function main() {
     },
     { connection, concurrency: 4 },
   );
+
+  // Recover any in-flight running tasks persisted in MongoDB after a worker restart
+  const recoveryQueue = new Queue<WorkerJobData>(TASK_QUEUE_NAME, { connection });
+  const inFlightRuns = await RunModel.find({ status: 'running' }).limit(50);
+  for (const r of inFlightRuns) {
+    await recoveryQueue.add(
+      'execute',
+      {
+        ownerId: String(r.ownerId),
+        taskId: String(r.taskId),
+        runId: String(r._id),
+        agentKey: r.agentKey,
+        action: 'execute',
+      },
+      { jobId: `recover-${String(r._id)}-${Date.now()}` },
+    );
+  }
+  await recoveryQueue.close();
 
   console.log(JSON.stringify({ level: 'info', service: 'worker', message: 'Worker started' }));
 

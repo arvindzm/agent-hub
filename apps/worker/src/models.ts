@@ -54,6 +54,11 @@ const runSchema = new Schema(
       required: true,
     },
     mausbotTaskId: { type: String },
+    mausbotBotTarget: { type: String },
+    mausbotThreadId: { type: String },
+    mausbotSinceMs: { type: Number },
+    mausbotSendId: { type: String },
+    mausbotJobState: { type: String },
     output: { type: String },
     errorMessage: { type: String },
     logs: { type: [runLogSchema], default: [] },
@@ -118,6 +123,11 @@ export interface RunRow {
   agentKey: string;
   status: RunStatus;
   mausbotTaskId?: string;
+  mausbotBotTarget?: string;
+  mausbotThreadId?: string;
+  mausbotSinceMs?: number;
+  mausbotSendId?: string;
+  mausbotJobState?: string;
   output?: string;
   errorMessage?: string;
   logs: RunLogEntry[];
