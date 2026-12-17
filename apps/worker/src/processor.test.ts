@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeMausBotClient } from '@agent-hub/mausbot-client';
 import type { TaskStatus } from '@agent-hub/shared';
+import { loadWorkerConfig } from './config.js';
 import { processWorkerJob, type WorkerStore } from './processor.js';
 
 function createMemoryStore(options: {
@@ -260,5 +261,67 @@ describe('worker processor', () => {
 
     expect(mem.audits).toContain('worker.recovered_running_task');
     expect(mem.getTaskStatus()).toBe('completed');
+  });
+
+  it('interrupts OpenMausBot thread and marks failed when worker reaches max lifetime', async () => {
+    const client = new FakeMausBotClient();
+    const submitted = await client.submitTask({
+      taskId: 'task-1',
+      runId: 'run-1',
+      agentKey: 'research',
+      prompt: 'Long job',
+      simulateOutcome: 'success',
+    });
+
+    const interruptedTargets: unknown[] = [];
+    const origInterrupt = client.interruptTask.bind(client);
+    client.interruptTask = async (target) => {
+      interruptedTargets.push(target);
+      return origInterrupt(target);
+    };
+    // Always return running to simulate exceeding maxPolls
+    client.getTaskStatus = async () => ({
+      mausbotTaskId: submitted.mausbotTaskId!,
+      threadId: submitted.threadId,
+      sinceMs: submitted.sinceMs,
+      state: 'running',
+      jobState: 'running',
+      progressLogs: [{ timestamp: new Date().toISOString(), level: 'info', message: 'Still running; wait window timed out.' }],
+    });
+
+    const mem = createMemoryStore({
+      leaseValid: true,
+      initialTaskStatus: 'running',
+      initialMausbotTaskId: submitted.mausbotTaskId,
+      initialMausbotThreadId: submitted.threadId,
+      initialMausbotSinceMs: submitted.sinceMs,
+    });
+
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'research',
+        action: 'execute',
+      },
+      mem.store,
+      client,
+      1,
+      2, // maxPolls = 2
+    );
+
+    expect(mem.getTaskStatus()).toBe('failed');
+    expect(mem.audits).toContain('worker.max_lifetime_interrupted');
+    expect(interruptedTargets).toHaveLength(1);
+    expect(interruptedTargets[0]).toMatchObject({ threadId: submitted.threadId });
+  });
+
+  it('defaults WORKER_MAX_POLLS to 30 and parses positive integer overrides', () => {
+    const defaultCfg = loadWorkerConfig({});
+    expect(defaultCfg.WORKER_MAX_POLLS).toBe(30);
+
+    const customCfg = loadWorkerConfig({ WORKER_MAX_POLLS: '12' });
+    expect(customCfg.WORKER_MAX_POLLS).toBe(12);
   });
 });

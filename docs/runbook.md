@@ -56,6 +56,7 @@ In your DNS provider (Hostinger DNS Zone or Cloudflare DNS-only):
    openssl rand -base64 24 # Use for MONGO_ROOT_PASSWORD, MONGO_APP_PASSWORD, REDIS_PASSWORD
    ```
 3. Set `NODE_ENV=production`, `APP_DOMAIN=agent.<YOUR_DOMAIN>`, `APP_ORIGIN=https://agent.<YOUR_DOMAIN>`, `COOKIE_SECURE=true`, `COOKIE_SAME_SITE=strict`, and your production SMTP credentials.
+   - Worker task timeout tuning: `MAUSBOT_TASK_TIMEOUT_MS` (default `300000` ms) and `WORKER_MAX_POLLS` (default `30`). Effective maximum task lifetime is approximately `WORKER_MAX_POLLS × MAUSBOT_TASK_TIMEOUT_MS` (plus small polling overhead), after which the worker interrupts the OpenMausBot thread cleanly.
 4. Confirm `.env` is ignored by Git (`git status` must never show `.env`).
 
 ## 5. HTTPS Certificate Flow

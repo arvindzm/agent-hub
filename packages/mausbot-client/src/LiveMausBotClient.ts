@@ -419,10 +419,11 @@ export class LiveMausBotClient implements MausBotClient {
       '--json',
     ];
 
-    const res = await this.runCli(this.config.cliPath, args, this.taskTimeoutMs);
+    const res = await this.runCli(this.config.cliPath, args, this.taskTimeoutMs + 15_000);
     const parsed = safeJsonParse(res.stdout);
     const now = new Date().toISOString();
     const jobState = typeof parsed?.state === 'string' ? parsed.state : undefined;
+    const errorText = String(parsed?.error ?? res.stderr ?? '').trim();
 
     if (res.exitCode === 3 || jobState === 'needs-input') {
       return {
@@ -444,13 +445,79 @@ export class LiveMausBotClient implements MausBotClient {
           risk: 'high',
           reason:
             'Native OpenMausBot approvals cannot be granted via Agent Hub v1 (Single App Only / MCP v1 boundary). Deny or cancel this task.',
-          payloadSummary: String(parsed?.message ?? parsed?.error ?? 'Native approval card'),
+          payloadSummary: String(parsed?.message ?? (errorText || 'Native approval card')),
           nativeApprovalUnsupported: true,
         },
       };
     }
 
-    if (res.exitCode !== 0 || parsed?.ok === false || jobState === 'failed' || jobState === 'stalled' || jobState === 'timed-out') {
+    if (jobState === 'cancelled') {
+      return {
+        mausbotTaskId: threadId,
+        threadId,
+        sinceMs: query.sinceMs,
+        jobState: 'cancelled',
+        state: 'cancelled',
+        progressLogs: [
+          {
+            timestamp: now,
+            level: 'warn',
+            message: `OpenMausBot thread ${threadId} was cancelled.`,
+          },
+        ],
+      };
+    }
+
+    const isAuthFailure = /unauth|forbidden|token|session|pair|401|403/i.test(errorText);
+    if (res.exitCode === 5 || (res.exitCode === 4 && isAuthFailure) || isAuthFailure) {
+      return {
+        mausbotTaskId: threadId,
+        threadId,
+        sinceMs: query.sinceMs,
+        jobState: jobState ?? 'needs_setup',
+        state: 'needs_setup',
+        progressLogs: [
+          {
+            timestamp: now,
+            level: 'error',
+            message: errorText || 'OpenMausBot session/token authentication failed.',
+          },
+        ],
+        needsSetupReason:
+          errorText || 'OpenMausBot session/token is invalid or expired. Re-pair the token file.',
+      };
+    }
+
+    const isWaitTimeout =
+      res.exitCode === 4 &&
+      (jobState === 'timed-out' ||
+        parsed?.timedOut === true ||
+        /timed?\s*out|timeout/i.test(errorText));
+
+    if (isWaitTimeout) {
+      return {
+        mausbotTaskId: threadId,
+        threadId,
+        sinceMs: query.sinceMs,
+        jobState: 'running',
+        state: 'running',
+        progressLogs: [
+          {
+            timestamp: now,
+            level: 'info',
+            message: 'Still running; wait window timed out.',
+          },
+        ],
+      };
+    }
+
+    if (
+      res.exitCode !== 0 ||
+      parsed?.ok === false ||
+      jobState === 'failed' ||
+      jobState === 'stalled' ||
+      jobState === 'timed-out'
+    ) {
       return {
         mausbotTaskId: threadId,
         threadId,
@@ -461,10 +528,10 @@ export class LiveMausBotClient implements MausBotClient {
           {
             timestamp: now,
             level: 'error',
-            message: String(parsed?.error ?? (res.stderr.trim() || 'OpenMausBot job failed')),
+            message: errorText || 'OpenMausBot job failed',
           },
         ],
-        errorMessage: String(parsed?.error ?? (res.stderr.trim() || 'OpenMausBot job failed')),
+        errorMessage: errorText || 'OpenMausBot job failed',
       };
     }
 

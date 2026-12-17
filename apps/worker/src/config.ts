@@ -16,6 +16,7 @@ const workerEnvSchema = z.object({
   MAUSBOT_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
   MAUSBOT_TASK_TIMEOUT_MS: z.coerce.number().int().positive().default(300000),
   POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(5000).default(500),
+  WORKER_MAX_POLLS: z.coerce.number().int().positive().default(30),
 });
 
 export type WorkerConfig = z.infer<typeof workerEnvSchema>;

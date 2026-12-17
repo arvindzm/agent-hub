@@ -164,7 +164,13 @@ async function main() {
   const worker = new Worker<WorkerJobData>(
     TASK_QUEUE_NAME,
     async (job) => {
-      await processWorkerJob(job.data, store, mausbotClient, config.POLL_INTERVAL_MS);
+      await processWorkerJob(
+        job.data,
+        store,
+        mausbotClient,
+        config.POLL_INTERVAL_MS,
+        config.WORKER_MAX_POLLS,
+      );
     },
     { connection, concurrency: 4 },
   );

@@ -92,6 +92,7 @@ export async function processWorkerJob(
   store: WorkerStore,
   mausbotClient: MausBotClient,
   pollIntervalMs = 200,
+  maxPolls = 30,
 ): Promise<void> {
   const leaseOk = await store.isOwnerLeaseValid(job.ownerId);
   if (!leaseOk) {
@@ -203,7 +204,7 @@ export async function processWorkerJob(
   const activeTaskId = mausbotTaskId ?? threadId!;
 
   // Poll/wait on MausBot adapter until terminal state or waiting_for_approval
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < maxPolls; i += 1) {
     const stillValid = await store.isOwnerLeaseValid(job.ownerId);
     if (!stillValid) {
       await mausbotClient
@@ -361,6 +362,39 @@ export async function processWorkerJob(
 
     await delay(pollIntervalMs);
   }
+
+  // Worker job reached maximum configured lifetime; interrupt OpenMausBot thread cleanly
+  await mausbotClient
+    .interruptTask({
+      mausbotTaskId: activeTaskId,
+      botTarget,
+      threadId,
+    })
+    .catch(() => undefined);
+
+  assertTaskTransition('running', 'failed');
+  await store.transitionTaskAndRunAtomic({
+    ownerId: job.ownerId,
+    taskId: task.id,
+    runId: run.id,
+    expectedTaskStatus: 'running',
+    nextTaskStatus: 'failed',
+    nextRunStatus: 'failed',
+    errorMessage: 'Worker maximum task lifetime exceeded; interrupted OpenMausBot thread.',
+    finishedAt: new Date(),
+  });
+  await store.writeAudit({
+    ownerId: job.ownerId,
+    action: 'worker.max_lifetime_interrupted',
+    targetType: 'task',
+    targetId: task.id,
+    metadata: { threadId, mausbotTaskId: activeTaskId },
+  });
+  await store.publishEvent(job.ownerId, {
+    type: 'task.updated',
+    timestamp: new Date().toISOString(),
+    payload: { taskId: task.id, runId: run.id, status: 'failed' },
+  });
 }
 
 async function handleApprovalResume(

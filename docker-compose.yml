@@ -94,6 +94,7 @@ services:
       OPENMAUSBOT_TOKEN_FILE: ${OPENMAUSBOT_TOKEN_FILE:-/run/secrets/openmausbot_token}
       MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
       MAUSBOT_TASK_TIMEOUT_MS: ${MAUSBOT_TASK_TIMEOUT_MS:-300000}
+      WORKER_MAX_POLLS: ${WORKER_MAX_POLLS:-30}
     depends_on:
       mongo:
         condition: service_healthy
@@ -125,6 +126,7 @@ services:
       OPENMAUSBOT_TOKEN_FILE: ${OPENMAUSBOT_TOKEN_FILE:-/run/secrets/openmausbot_token}
       MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
       MAUSBOT_TASK_TIMEOUT_MS: ${MAUSBOT_TASK_TIMEOUT_MS:-300000}
+      WORKER_MAX_POLLS: ${WORKER_MAX_POLLS:-30}
     depends_on:
       mongo:
         condition: service_healthy
