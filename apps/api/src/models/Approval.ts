@@ -12,6 +12,7 @@ export interface ApprovalDocument extends Document {
   reason: string;
   payloadSummary: string;
   idempotencyKey: string;
+  nativeApprovalUnsupported: boolean;
   status: ApprovalStatus;
   note?: string;
   decidedAt?: Date;
@@ -31,6 +32,7 @@ const approvalSchema = new Schema<ApprovalDocument>(
     reason: { type: String, required: true },
     payloadSummary: { type: String, required: true },
     idempotencyKey: { type: String, required: true, unique: true },
+    nativeApprovalUnsupported: { type: Boolean, default: false, required: true },
     status: {
       type: String,
       enum: ['pending', 'approved', 'denied', 'executed'],

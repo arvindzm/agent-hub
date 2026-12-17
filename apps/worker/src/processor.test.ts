@@ -7,6 +7,7 @@ function createMemoryStore(options: {
   leaseValid?: boolean;
   initialTaskStatus?: TaskStatus;
   simulateOutcome?: 'success' | 'failure' | 'approval_required' | 'cancel';
+  nativeUnsupported?: boolean;
 }) {
   let taskStatus: TaskStatus = options.initialTaskStatus ?? 'queued';
   let mausbotTaskId: string | undefined;
@@ -41,6 +42,7 @@ function createMemoryStore(options: {
       return { id: `appr-${approvalIdSeq}`, idempotencyKey: 'idem-key-1' };
     },
     async claimApprovedExecution() {
+      if (options.nativeUnsupported) return 'unsupported_native';
       if (approvalStatus === 'executed') return 'already_executed';
       if (approvalStatus !== 'approved') return 'not_approved';
       approvalStatus = 'executed';
@@ -163,5 +165,46 @@ describe('worker processor', () => {
       5,
     );
     expect(mem.audits).toContain('approval.idempotent_skip');
+  });
+
+  it('never auto-resumes native MausBot approvals (Single App Only v1)', async () => {
+    const mem = createMemoryStore({
+      leaseValid: true,
+      initialTaskStatus: 'waiting_for_approval',
+      nativeUnsupported: true,
+    });
+    const client = new FakeMausBotClient();
+    const submitted = await client.submitTask({
+      taskId: 'task-1',
+      runId: 'run-1',
+      agentKey: 'manager',
+      prompt: 'Test',
+    });
+
+    // Inject mausbotTaskId by mocking getRun
+    mem.store.getRun = async () => ({
+      id: 'run-1',
+      mausbotTaskId: submitted.mausbotTaskId,
+      status: 'waiting_for_approval',
+    });
+
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'manager',
+        action: 'resume_after_approval',
+        approvalId: 'appr-native',
+        approved: true,
+        idempotencyKey: 'idem-native',
+      },
+      mem.store,
+      client,
+      5,
+    );
+
+    expect(mem.getTaskStatus()).toBe('waiting_for_approval');
+    expect(mem.audits).toContain('approval.native_unsupported_blocked');
   });
 });

@@ -11,6 +11,8 @@ const workerEnvSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   MAUSBOT_CLI_PATH: z.string().default('openmausbot'),
+  OPENMAUSBOT_URL: z.string().url().default('http://proxy:8799'),
+  OPENMAUSBOT_TOKEN_FILE: z.string().default('/run/secrets/openmausbot_token'),
   MAUSBOT_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
   POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(5000).default(500),
 });

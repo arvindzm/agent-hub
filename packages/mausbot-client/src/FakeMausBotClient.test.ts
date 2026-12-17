@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeMausBotClient } from './FakeMausBotClient.js';
 import { LiveMausBotClient } from './LiveMausBotClient.js';
+import { createMausBotClient } from './factory.js';
 
 describe('FakeMausBotClient', () => {
   it('simulates streamed progress and completion', async () => {
@@ -92,17 +93,25 @@ describe('FakeMausBotClient', () => {
   });
 });
 
-describe('LiveMausBotClient', () => {
+describe('LiveMausBotClient (Option 1 CLI control)', () => {
+  it('defaults factory to fake mode when fake/disabled', () => {
+    const client = createMausBotClient({ mode: 'fake', liveEnabled: false });
+    expect(client.mode).toBe('fake');
+  });
+
   it('returns engine_unavailable when feature flag is off', async () => {
     const client = new LiveMausBotClient({
       enabled: false,
       cliPath: 'openmausbot',
+      serverUrl: 'http://proxy:8799',
+      tokenFile: '/run/secrets/openmausbot_token',
       timeoutMs: 1000,
     });
 
     const health = await client.health();
     expect(health.status).toBe('needs_setup');
     expect(health.readiness).toBe('engine_unavailable');
+    expect(health.canDispatch).toBe(false);
     expect(health.needsSetupReason).toBeTruthy();
 
     const submit = await client.submitTask({
@@ -114,111 +123,142 @@ describe('LiveMausBotClient', () => {
     expect(submit.status).toBe('needs_setup');
   });
 
-  it('reports engine_unavailable when CLI and server are unreachable', async () => {
+  it('reports server_not_connected when server is reachable but token file is missing', async () => {
     const client = new LiveMausBotClient({
       enabled: true,
       cliPath: 'openmausbot',
+      serverUrl: 'http://proxy:8799',
+      tokenFile: '/run/secrets/openmausbot_token',
       timeoutMs: 1000,
-      cliRunner: async () => {
-        throw new Error('ENOENT');
-      },
-      probeLocalServerHealth: async () => false,
-    });
-
-    const health = await client.health();
-    expect(health.readiness).toBe('engine_unavailable');
-  });
-
-  it('reports server_not_connected when server is running but CLI/account is not connected', async () => {
-    const client = new LiveMausBotClient({
-      enabled: true,
-      cliPath: 'openmausbot',
-      timeoutMs: 1000,
-      cliRunner: async (_bin, args) => {
-        if (args[0] === '--version') return { stdout: '1.2.3', stderr: '' };
-        return { stdout: 'Not logged in', stderr: '' };
-      },
+      cliRunner: async () => ({ stdout: '0.1.209', stderr: '', exitCode: 0 }),
+      probeServerHealth: async () => true,
+      hasTokenFile: async () => false,
     });
 
     const health = await client.health();
     expect(health.readiness).toBe('server_not_connected');
+    expect(health.canDispatch).toBe(false);
+    expect(health.needsSetupReason).toContain('openmausbot pair');
   });
 
-  it('reports provider_login_missing when neither Codex nor Claude is signed in', async () => {
+  it('reports provider_login_missing when paired session is ready but no provider engine is connected', async () => {
     const client = new LiveMausBotClient({
       enabled: true,
       cliPath: 'openmausbot',
+      serverUrl: 'http://proxy:8799',
+      tokenFile: '/run/secrets/openmausbot_token',
       timeoutMs: 1000,
-      cliRunner: async (bin, args) => {
-        if (bin === 'openmausbot' && args[0] === '--version') {
-          return { stdout: '1.2.3', stderr: '' };
-        }
-        if (bin === 'openmausbot' && args[0] === 'account') {
-          return { stdout: 'Logged in as owner', stderr: '' };
-        }
-        throw new Error('not logged in');
+      probeServerHealth: async () => true,
+      hasTokenFile: async () => true,
+      cliRunner: async (_bin, args) => {
+        if (args[0] === '--version') return { stdout: '0.1.209', stderr: '', exitCode: 0 };
+        if (args[0] === 'doctor') return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
+        if (args[0] === 'models') return { stdout: JSON.stringify({ models: [] }), stderr: '', exitCode: 0 };
+        return { stdout: '', stderr: '', exitCode: 1 };
       },
     });
 
     const health = await client.health();
     expect(health.readiness).toBe('provider_login_missing');
+    expect(health.canDispatch).toBe(false);
     expect(health.providers).toEqual({ codex: false, claude: false });
   });
 
-  it('reports codex_connected when Codex is signed in without MCP bridge', async () => {
+  it('reports codex_connected when Codex is available', async () => {
     const client = new LiveMausBotClient({
       enabled: true,
       cliPath: 'openmausbot',
+      serverUrl: 'http://proxy:8799',
+      tokenFile: '/run/secrets/openmausbot_token',
       timeoutMs: 1000,
-      cliRunner: async (bin, args) => {
-        if (bin === 'openmausbot' && args[0] === '--version') return { stdout: '1.2.3', stderr: '' };
-        if (bin === 'openmausbot' && args[0] === 'account') return { stdout: 'ok', stderr: '' };
-        if (bin === 'codex') return { stdout: 'Logged in', stderr: '' };
-        throw new Error('not logged in');
+      probeServerHealth: async () => true,
+      hasTokenFile: async () => true,
+      cliRunner: async (_bin, args) => {
+        if (args[0] === '--version') return { stdout: '0.1.209', stderr: '', exitCode: 0 };
+        if (args[0] === 'doctor') return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
+        if (args[0] === 'models') {
+          return { stdout: JSON.stringify({ models: ['codex/gpt-5'] }), stderr: '', exitCode: 0 };
+        }
+        return { stdout: '', stderr: '', exitCode: 1 };
       },
-      probeMcpConnected: async () => false,
     });
 
     const health = await client.health();
     expect(health.readiness).toBe('codex_connected');
+    expect(health.canDispatch).toBe(true);
     expect(health.providers).toEqual({ codex: true, claude: false });
   });
 
-  it('reports claude_connected when Claude is signed in without MCP bridge', async () => {
+  it('reports claude_connected when Claude is available', async () => {
     const client = new LiveMausBotClient({
       enabled: true,
       cliPath: 'openmausbot',
+      serverUrl: 'http://proxy:8799',
+      tokenFile: '/run/secrets/openmausbot_token',
       timeoutMs: 1000,
-      cliRunner: async (bin, args) => {
-        if (bin === 'openmausbot' && args[0] === '--version') return { stdout: '1.2.3', stderr: '' };
-        if (bin === 'openmausbot' && args[0] === 'account') return { stdout: 'ok', stderr: '' };
-        if (bin === 'claude') return { stdout: 'Authenticated', stderr: '' };
-        throw new Error('not logged in');
+      probeServerHealth: async () => true,
+      hasTokenFile: async () => true,
+      cliRunner: async (_bin, args) => {
+        if (args[0] === '--version') return { stdout: '0.1.209', stderr: '', exitCode: 0 };
+        if (args[0] === 'doctor') return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
+        if (args[0] === 'models') {
+          return { stdout: JSON.stringify({ models: ['claude/sonnet'] }), stderr: '', exitCode: 0 };
+        }
+        return { stdout: '', stderr: '', exitCode: 1 };
       },
-      probeMcpConnected: async () => false,
     });
 
     const health = await client.health();
     expect(health.readiness).toBe('claude_connected');
+    expect(health.canDispatch).toBe(true);
     expect(health.providers).toEqual({ codex: false, claude: true });
   });
 
-  it('reports ready when MCP control plane and provider sign-in are active', async () => {
+  it('reports ready and handles native approval exit code 3 + interruption via documented CLI', async () => {
+    const calls: string[][] = [];
     const client = new LiveMausBotClient({
       enabled: true,
       cliPath: 'openmausbot',
+      serverUrl: 'http://proxy:8799',
+      tokenFile: '/run/secrets/openmausbot_token',
       timeoutMs: 1000,
-      cliRunner: async (bin, args) => {
-        if (bin === 'openmausbot' && args[0] === '--version') return { stdout: '1.2.3', stderr: '' };
-        if (bin === 'openmausbot' && args[0] === 'account') return { stdout: 'ok', stderr: '' };
-        return { stdout: 'Authenticated', stderr: '' };
+      probeServerHealth: async () => true,
+      hasTokenFile: async () => true,
+      cliRunner: async (_bin, args) => {
+        calls.push(args);
+        if (args[0] === '--version') return { stdout: '0.1.209', stderr: '', exitCode: 0 };
+        if (args[0] === 'doctor') return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
+        if (args[0] === 'models') {
+          return { stdout: JSON.stringify({ models: ['codex/gpt-5', 'claude/sonnet'] }), stderr: '', exitCode: 0 };
+        }
+        if (args[0] === 'run') {
+          return { stdout: JSON.stringify({ message: 'Approve browser?' }), stderr: '', exitCode: 3 };
+        }
+        if (args[0] === 'interrupt') {
+          return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
+        }
+        return { stdout: '', stderr: '', exitCode: 0 };
       },
-      probeMcpConnected: async () => true,
     });
 
     const health = await client.health();
-    expect(health.status).toBe('healthy');
     expect(health.readiness).toBe('ready');
-    expect(health.providers).toEqual({ codex: true, claude: true });
+    expect(health.canDispatch).toBe(true);
+
+    const submitted = await client.submitTask({
+      taskId: 't6',
+      runId: 'r6',
+      agentKey: 'manager',
+      prompt: 'Research docs',
+    });
+    expect(submitted.status).toBe('accepted');
+
+    const status = await client.getTaskStatus(submitted.mausbotTaskId!);
+    expect(status.state).toBe('waiting_for_approval');
+    expect(status.approvalRequest?.nativeApprovalUnsupported).toBe(true);
+
+    const interrupted = await client.interruptTask(submitted.mausbotTaskId!);
+    expect(interrupted.status).toBe('interrupted');
+    expect(calls.some((c) => c[0] === 'interrupt' && c.includes('--tree') && c.includes('--token-file'))).toBe(true);
   });
 });

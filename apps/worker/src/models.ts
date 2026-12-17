@@ -74,6 +74,7 @@ const approvalSchema = new Schema(
     reason: { type: String, required: true },
     payloadSummary: { type: String, required: true },
     idempotencyKey: { type: String, required: true, unique: true },
+    nativeApprovalUnsupported: { type: Boolean, default: false },
     status: {
       type: String,
       enum: ['pending', 'approved', 'denied', 'executed'],
@@ -135,6 +136,7 @@ export interface ApprovalRow {
   reason: string;
   payloadSummary: string;
   idempotencyKey: string;
+  nativeApprovalUnsupported?: boolean;
   status: ApprovalStatus;
   executedAt?: Date;
 }

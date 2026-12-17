@@ -54,6 +54,11 @@ draft ──▶ queued ──▶ running ──▶ waiting_for_approval ──�
 - `FakeMausBotClient`: Full local/test implementation supporting streamed progress logs, success, failure, approval-required, idempotent resume, and interruption.
 - `LiveMausBotClient`: Feature-flagged client (`MAUSBOT_MODE=live` & `MAUSBOT_LIVE_ENABLED=true`) that uses only documented OpenMausBot CLI commands (`openmausbot --version`, `openmausbot account status`, `openmausbot mcp`) and provider CLI status checks. It reports 6 explicit readiness states (`engine_unavailable`, `server_not_connected`, `provider_login_missing`, `codex_connected`, `claude_connected`, `ready`) and retains a safe `needs_setup` state when cross-container MCP dispatch is not yet attached.
 
-### Private OpenMausBot Server Container
+### Private OpenMausBot Server Container (Option 1 Unix-Socket Architecture)
 
-In `docker-compose.yml`, the `mausbot` service runs the official `ghcr.io/milind-soni/openmausbot` image (Node 24+ runtime, `init: true`, `shm_size: 512m`, `OMB_PORT=8799`, `mausbot_data:/data`) on the private `agent_hub_internal` Docker network with no host port bindings. Per OpenMausBot's loopback-trust invariant, the server listens on `127.0.0.1:8799` inside its container.
+In `docker-compose.yml`, the `mausbot` service runs the pinned official OpenMausBot image (`ghcr.io/milind-soni/openmausbot:v0.1.209@sha256:4374bcc2084d11084c99707cdc7703a7ff02d1b2dd0c2c489ee538ecdef21c06`, Node 24+ runtime, `init: true`, `shm_size: 512m`) on the private `agent_hub_internal` Docker network with no host port bindings.
+
+- `mausbot` listens on `127.0.0.1:8799` inside its container and exposes `OMB_TUNNEL_SOCKET=/run/openmausbot/http.sock` via the shared `tmpfs` volume `mausbot_edge`.
+- `proxy` (Caddy) mounts `mausbot_edge:/run/openmausbot` and provides a **private-only** internal listener on `:8799` (`agent_hub_internal` only, never published to the VPS host).
+- `api` and `worker` invoke the pinned `openmausbot@0.1.209` headless CLI against `OPENMAUSBOT_URL=http://proxy:8799` using a read-only mounted pairing token file (`OPENMAUSBOT_TOKEN_FILE=/run/secrets/openmausbot_token`).
+- **Single App Only (v1) & `AgentHubOwnedAction`:** Because OpenMausBot MCP/CLI v1 cannot grant native MausBot approvals, v1 tasks are scoped to safe/read-only text, planning, research, and summarisation. Native approval cards (`exitCode === 3`) are saved as `waiting_for_approval` with `nativeApprovalUnsupported: true` and never auto-resumed. Future custom external tools (Email, Sheets, File) will implement `AgentHubOwnedAction` (`packages/shared/src/ownedActions.ts`).

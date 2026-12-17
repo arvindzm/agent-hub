@@ -8,12 +8,17 @@ networks:
 volumes:
   mongo_data:
   mausbot_data:
+  mausbot_edge:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: mode=1777,size=1m
   caddy_data:
   caddy_config:
 
 services:
   proxy:
-    image: caddy:2.9-alpine
+    image: caddy:2.10.2-alpine
     restart: unless-stopped
     ports:
       - '80:80'
@@ -23,6 +28,7 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-admin@localhost}
     volumes:
       - ./infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - mausbot_edge:/run/openmausbot
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -30,6 +36,8 @@ services:
         condition: service_healthy
       web:
         condition: service_healthy
+      mausbot:
+        condition: service_started
     networks:
       - agent_hub_public
       - agent_hub_internal
@@ -73,7 +81,11 @@ services:
       MAUSBOT_MODE: ${MAUSBOT_MODE:-fake}
       MAUSBOT_LIVE_ENABLED: ${MAUSBOT_LIVE_ENABLED:-false}
       MAUSBOT_CLI_PATH: ${MAUSBOT_CLI_PATH:-openmausbot}
+      OPENMAUSBOT_URL: ${OPENMAUSBOT_URL:-http://proxy:8799}
+      OPENMAUSBOT_TOKEN_FILE: ${OPENMAUSBOT_TOKEN_FILE:-/run/secrets/openmausbot_token}
       MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
+    volumes:
+      - ./infra/secrets:/run/secrets:ro
     depends_on:
       mongo:
         condition: service_healthy
@@ -101,7 +113,11 @@ services:
       MAUSBOT_MODE: ${MAUSBOT_MODE:-fake}
       MAUSBOT_LIVE_ENABLED: ${MAUSBOT_LIVE_ENABLED:-false}
       MAUSBOT_CLI_PATH: ${MAUSBOT_CLI_PATH:-openmausbot}
+      OPENMAUSBOT_URL: ${OPENMAUSBOT_URL:-http://proxy:8799}
+      OPENMAUSBOT_TOKEN_FILE: ${OPENMAUSBOT_TOKEN_FILE:-/run/secrets/openmausbot_token}
       MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
+    volumes:
+      - ./infra/secrets:/run/secrets:ro
     depends_on:
       mongo:
         condition: service_healthy
@@ -147,15 +163,18 @@ services:
       - agent_hub_internal
 
   mausbot:
-    image: ${OMB_IMAGE:-ghcr.io/milind-soni/openmausbot:latest}
+    image: ${OMB_IMAGE:-ghcr.io/milind-soni/openmausbot:v0.1.209@sha256:4374bcc2084d11084c99707cdc7703a7ff02d1b2dd0c2c489ee538ecdef21c06}
     restart: unless-stopped
     init: true
     shm_size: 512m
     environment:
       OMB_PORT: '8799'
+      OMB_TUNNEL_SOCKET: /run/openmausbot/http.sock
+      OMB_PUBLIC_URL: http://proxy:8799
       OMB_SERVER_NAME: ${OMB_SERVER_NAME:-agent-hub-mausbot}
     volumes:
       - mausbot_data:/data
+      - mausbot_edge:/run/openmausbot
     healthcheck:
       test: ['CMD-SHELL', 'curl -sf http://127.0.0.1:8799/api/health | grep -q openmausbot']
       interval: 30s

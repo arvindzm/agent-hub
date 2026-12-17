@@ -10,6 +10,8 @@ coverage/
 .env
 .env.local
 .env.*.local
+infra/secrets/*
+!infra/secrets/.gitkeep
 
 # Logs & OS files
 *.log

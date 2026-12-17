@@ -6,6 +6,8 @@ export interface CreateMausBotClientOptions {
   mode: 'fake' | 'live';
   liveEnabled: boolean;
   cliPath?: string;
+  serverUrl?: string;
+  tokenFile?: string;
   timeoutMs?: number;
 }
 
@@ -14,6 +16,8 @@ export function createMausBotClient(options: CreateMausBotClientOptions): MausBo
     return new LiveMausBotClient({
       enabled: options.liveEnabled,
       cliPath: options.cliPath ?? 'openmausbot',
+      serverUrl: options.serverUrl ?? 'http://proxy:8799',
+      tokenFile: options.tokenFile ?? '/run/secrets/openmausbot_token',
       timeoutMs: options.timeoutMs ?? 10_000,
     });
   }

@@ -112,6 +112,17 @@ export function ApprovalDrawer({ approval, onClose, onDecide }: ApprovalDrawerPr
           </code>
         </div>
 
+        {approval.nativeApprovalUnsupported && (
+          <div
+            role="alert"
+            className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200"
+          >
+            <strong>Unsupported in Agent Hub v1:</strong> Native OpenMausBot approvals cannot be
+            granted via MCP/CLI v1. Deny or cancel this task; future custom tools will use{' '}
+            <code>AgentHubOwnedAction</code>.
+          </div>
+        )}
+
         {approval.status === 'pending' ? (
           <>
             <div>
@@ -139,7 +150,7 @@ export function ApprovalDrawer({ approval, onClose, onDecide }: ApprovalDrawerPr
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || Boolean(approval.nativeApprovalUnsupported)}
                 onClick={() => void handleAction('approve_once')}
                 className="flex-1 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400 disabled:opacity-50"
               >

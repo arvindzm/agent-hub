@@ -23,6 +23,8 @@ async function main() {
     mode: config.MAUSBOT_MODE,
     liveEnabled: config.MAUSBOT_LIVE_ENABLED,
     cliPath: config.MAUSBOT_CLI_PATH,
+    serverUrl: config.OPENMAUSBOT_URL,
+    tokenFile: config.OPENMAUSBOT_TOKEN_FILE,
     timeoutMs: config.MAUSBOT_REQUEST_TIMEOUT_MS,
   });
 

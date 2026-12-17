@@ -1,4 +1,4 @@
-FROM node:22-alpine AS base
+FROM node:24-alpine AS base
 WORKDIR /app
 
 COPY package.json package-lock.json* tsconfig.base.json ./
@@ -16,9 +16,11 @@ RUN npm run build --workspace=@agent-hub/shared \
  && npm run build --workspace=@agent-hub/mausbot-client \
  && npm run build --workspace=@agent-hub/worker
 
-FROM node:22-alpine AS runtime
+FROM node:24-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
+ARG OPENMAUSBOT_CLI_URL=https://github.com/milind-soni/OpenMausBot/releases/download/v0.1.209/openmausbot-0.1.209.tgz
+RUN npm install -g --no-audit --no-fund "${OPENMAUSBOT_CLI_URL}"
 USER node
 
 COPY --from=base --chown=node:node /app/node_modules ./node_modules

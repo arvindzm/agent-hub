@@ -59,12 +59,13 @@ export interface WorkerStore {
     reason: string;
     payloadSummary: string;
     idempotencyKey: string;
+    nativeApprovalUnsupported?: boolean;
   }): Promise<{ id: string; idempotencyKey: string }>;
   claimApprovedExecution(input: {
     ownerId: string;
     approvalId: string;
     idempotencyKey: string;
-  }): Promise<'claimed' | 'already_executed' | 'not_approved'>;
+  }): Promise<'claimed' | 'already_executed' | 'not_approved' | 'unsupported_native'>;
   writeAudit(input: {
     ownerId: string;
     action: string;
@@ -204,6 +205,7 @@ export async function processWorkerJob(
         reason: status.approvalRequest.reason,
         payloadSummary: status.approvalRequest.payloadSummary,
         idempotencyKey,
+        nativeApprovalUnsupported: status.approvalRequest.nativeApprovalUnsupported ?? false,
       });
 
       await store.transitionTaskAndRunAtomic({
@@ -349,6 +351,16 @@ async function handleApprovalResume(
     approvalId: job.approvalId,
     idempotencyKey: job.idempotencyKey,
   });
+
+  if (claim === 'unsupported_native') {
+    await store.writeAudit({
+      ownerId: job.ownerId,
+      action: 'approval.native_unsupported_blocked',
+      targetType: 'approval',
+      targetId: job.approvalId,
+    });
+    return;
+  }
 
   if (claim === 'already_executed') {
     await store.writeAudit({

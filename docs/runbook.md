@@ -73,24 +73,32 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
 
 Open `https://agent.<YOUR_DOMAIN>` in your browser and register the single owner account.
 
-### Optional: Enabling Live OpenMausBot & Provider Sign-In
+### Optional: Enabling Live OpenMausBot & Provider Sign-In (Option 1)
 
-By default, Agent Hub runs with `MAUSBOT_MODE=fake` and `MAUSBOT_LIVE_ENABLED=false`. The `mausbot` service runs the official `ghcr.io/milind-soni/openmausbot` image (Node 24+ runtime) on the private `agent_hub_internal` network with `mausbot_data:/data` (`HOME=/data`) and `OMB_PORT=8799` bound to loopback inside the container.
+By default, Agent Hub runs with `MAUSBOT_MODE=fake` and `MAUSBOT_LIVE_ENABLED=false`. The `mausbot` service runs the pinned official OpenMausBot image (`ghcr.io/milind-soni/openmausbot:v0.1.209@sha256:4374bcc2084d11084c99707cdc7703a7ff02d1b2dd0c2c489ee538ecdef21c06`) on `agent_hub_internal` with `mausbot_data:/data` and `mausbot_edge:/run/openmausbot` (`OMB_TUNNEL_SOCKET=/run/openmausbot/http.sock`).
 
-To configure OpenMausBot and provider sign-in (Codex / Claude) manually inside the private `mausbot` container:
+To pair Agent Hub with the private `mausbot` container and sign in to providers:
 ```bash
 # 1. Inspect OpenMausBot data health inside the container
 docker compose exec mausbot openmausbot doctor --data
 
-# 2. Pair / check account status via official OpenMausBot CLI
-docker compose exec mausbot openmausbot account status
+# 2. Mint a one-time pairing code inside the private mausbot container
 docker compose exec mausbot openmausbot pair
 
-# 3. Sign in to provider CLIs (credentials persist in mausbot_data:/data)
-docker compose exec mausbot codex login
-docker compose exec mausbot claude auth login
+# 3. Exchange the pairing code for a read-only token file (never commit to Git or .env)
+docker compose exec -T api openmausbot connect http://proxy:8799 --code <PAIR_CODE> --out /tmp/openmausbot_token
+# Move/save the token on the host at ./infra/secrets/openmausbot_token with chmod 0600
+
+# 4. Sign in to provider engines inside the private mausbot container
+# (credentials persist in mausbot_data:/data)
+docker compose exec mausbot openmausbot engine set claude --key-env ANTHROPIC_API_KEY
 ```
-Note: Cross-container live task dispatch requires an active documented `openmausbot mcp` stdio control-plane bridge; until attached, `LiveMausBotClient` safely reports the exact readiness state (`engine_unavailable`, `server_not_connected`, `provider_login_missing`, `codex_connected`, `claude_connected`, or `ready`) and keeps `needs_setup` for unbridged dispatch.
+
+### Updating the Pinned OpenMausBot Version
+
+1. Check the latest stable release tag at `milind-soni/OpenMausBot` and verify its GHCR SHA-256 digest (`docker buildx imagetools inspect ghcr.io/milind-soni/openmausbot:<TAG>`).
+2. Update `OMB_IMAGE` in `docker-compose.yml` / `.env` and `OPENMAUSBOT_CLI_URL` in `apps/api/Dockerfile` and `apps/worker/Dockerfile` to the matching version so the server and CLI stay aligned.
+3. Rebuild and restart (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d`).
 
 ## 7. MongoDB Backup and Restore
 

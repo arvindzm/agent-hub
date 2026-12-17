@@ -49,9 +49,12 @@ agent-hub/
    ./scripts/smoke-test.sh http://localhost
    ```
 
-## Environment Variables
+## Environment Variables & Pinned OpenMausBot Image
 
-All required environment variables are documented in [`.env.example`](.env.example) using placeholders only (`<YOUR_DOMAIN>`, `<CHANGE_ME_...>`). Never commit `.env` or place provider API keys in browser code or `localStorage`.
+All required environment variables are documented in [`.env.example`](.env.example) using placeholders only (`<YOUR_DOMAIN>`, `<CHANGE_ME_...>`). Never commit `.env`, `./infra/secrets/openmausbot_token`, or provider API keys to Git, browser code, or `localStorage`.
+
+- **Default mode:** `MAUSBOT_MODE=fake` and `MAUSBOT_LIVE_ENABLED=false`.
+- **Pinned OpenMausBot image:** `ghcr.io/milind-soni/openmausbot:v0.1.209@sha256:4374bcc2084d11084c99707cdc7703a7ff02d1b2dd0c2c489ee538ecdef21c06` (with matching `openmausbot@0.1.209` CLI in `api` and `worker` containers).
 
 ## Documentation
 

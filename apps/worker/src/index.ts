@@ -28,6 +28,8 @@ async function main() {
     mode: config.MAUSBOT_MODE,
     liveEnabled: config.MAUSBOT_LIVE_ENABLED,
     cliPath: config.MAUSBOT_CLI_PATH,
+    serverUrl: config.OPENMAUSBOT_URL,
+    tokenFile: config.OPENMAUSBOT_TOKEN_FILE,
     timeoutMs: config.MAUSBOT_REQUEST_TIMEOUT_MS,
   });
 
@@ -105,12 +107,21 @@ async function main() {
     },
 
     async claimApprovedExecution(input) {
+      const existing = await ApprovalModel.findOne({
+        _id: input.approvalId,
+        ownerId: input.ownerId,
+      });
+      if (existing?.nativeApprovalUnsupported) {
+        return 'unsupported_native';
+      }
+
       const claimed = await ApprovalModel.findOneAndUpdate(
         {
           _id: input.approvalId,
           ownerId: input.ownerId,
           idempotencyKey: input.idempotencyKey,
           status: 'approved',
+          nativeApprovalUnsupported: { $ne: true },
         },
         { $set: { status: 'executed', executedAt: new Date() } },
         { new: true },
@@ -118,10 +129,6 @@ async function main() {
 
       if (claimed) return 'claimed';
 
-      const existing = await ApprovalModel.findOne({
-        _id: input.approvalId,
-        ownerId: input.ownerId,
-      });
       if (existing?.status === 'executed') {
         return 'already_executed';
       }

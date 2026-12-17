@@ -20,6 +20,7 @@ function toApprovalDTO(doc: ApprovalDocument) {
     reason: doc.reason,
     payloadSummary: doc.payloadSummary,
     idempotencyKey: doc.idempotencyKey,
+    nativeApprovalUnsupported: doc.nativeApprovalUnsupported,
     status: doc.status,
     decidedAt: doc.decidedAt?.toISOString(),
     executedAt: doc.executedAt?.toISOString(),
@@ -65,6 +66,14 @@ export function createApprovalsRouter(deps: ApprovalsRouterDeps): Router {
       if (approval.status !== 'pending') {
         res.status(409).json({
           error: `Approval already decided (${approval.status}).`,
+        });
+        return;
+      }
+
+      if (input.decision === 'approve_once' && approval.nativeApprovalUnsupported) {
+        res.status(409).json({
+          error:
+            'Native OpenMausBot approvals are unsupported in Agent Hub v1 (MCP/CLI v1 boundary). Deny or cancel the task instead.',
         });
         return;
       }

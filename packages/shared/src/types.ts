@@ -96,6 +96,7 @@ export interface ApprovalDTO {
   reason: string;
   payloadSummary: string;
   idempotencyKey: string;
+  nativeApprovalUnsupported?: boolean;
   status: ApprovalStatus;
   decidedAt?: string;
   executedAt?: string;

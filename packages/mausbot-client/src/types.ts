@@ -12,6 +12,7 @@ export interface MausBotHealthResult {
   mode: 'fake' | 'live';
   status: AgentHealthStatus;
   readiness: MausBotReadinessState;
+  canDispatch?: boolean;
   providers?: {
     codex: boolean;
     claude: boolean;
@@ -73,6 +74,7 @@ export interface MausBotApprovalRequest {
   risk: ApprovalRisk;
   reason: string;
   payloadSummary: string;
+  nativeApprovalUnsupported?: boolean;
 }
 
 export type MausBotTaskState =
