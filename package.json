@@ -1,0 +1,38 @@
+{
+  "name": "agent-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted, single-owner Agent Hub dashboard powered by MERN, BullMQ, and OpenMausBot",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,worker,web -c blue,magenta,cyan \"npm run dev --workspace=@agent-hub/api\" \"npm run dev --workspace=@agent-hub/worker\" \"npm run dev --workspace=@agent-hub/web\"",
+    "build": "npm run build --workspace=@agent-hub/shared && npm run build --workspace=@agent-hub/mausbot-client && npm run build --workspace=@agent-hub/api && npm run build --workspace=@agent-hub/worker && npm run build --workspace=@agent-hub/web",
+    "typecheck": "npm run typecheck --workspace=@agent-hub/shared && npm run typecheck --workspace=@agent-hub/mausbot-client && npm run typecheck --workspace=@agent-hub/api && npm run typecheck --workspace=@agent-hub/worker && npm run typecheck --workspace=@agent-hub/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test --workspace=@agent-hub/shared && npm run test --workspace=@agent-hub/mausbot-client && npm run test --workspace=@agent-hub/api && npm run test --workspace=@agent-hub/worker && npm run test --workspace=@agent-hub/web",
+    "docker:up": "docker compose up --build -d",
+    "docker:down": "docker compose down",
+    "docker:prod:up": "docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.24.0",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.24.0",
+    "eslint-config-prettier": "^10.1.1",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.19",
+    "globals": "^16.0.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.29.1",
+    "vitest": "^3.1.1"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

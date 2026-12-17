@@ -1,0 +1,167 @@
+import { describe, expect, it } from 'vitest';
+import { FakeMausBotClient } from '@agent-hub/mausbot-client';
+import type { TaskStatus } from '@agent-hub/shared';
+import { processWorkerJob, type WorkerStore } from './processor.js';
+
+function createMemoryStore(options: {
+  leaseValid?: boolean;
+  initialTaskStatus?: TaskStatus;
+  simulateOutcome?: 'success' | 'failure' | 'approval_required' | 'cancel';
+}) {
+  let taskStatus: TaskStatus = options.initialTaskStatus ?? 'queued';
+  let mausbotTaskId: string | undefined;
+  let approvalStatus: 'pending' | 'approved' | 'denied' | 'executed' = 'pending';
+  const audits: string[] = [];
+  let approvalIdSeq = 0;
+
+  const store: WorkerStore = {
+    async isOwnerLeaseValid() {
+      return options.leaseValid ?? true;
+    },
+    async getTask() {
+      return {
+        id: 'task-1',
+        prompt: 'Run test task',
+        assignedAgentKey: 'email',
+        status: taskStatus,
+        simulateOutcome: options.simulateOutcome,
+      };
+    },
+    async getRun() {
+      return { id: 'run-1', mausbotTaskId, status: taskStatus };
+    },
+    async transitionTaskAndRunAtomic(input) {
+      if (taskStatus !== input.expectedTaskStatus) return false;
+      taskStatus = input.nextTaskStatus;
+      if (input.mausbotTaskId) mausbotTaskId = input.mausbotTaskId;
+      return true;
+    },
+    async createApproval() {
+      approvalIdSeq += 1;
+      return { id: `appr-${approvalIdSeq}`, idempotencyKey: 'idem-key-1' };
+    },
+    async claimApprovedExecution() {
+      if (approvalStatus === 'executed') return 'already_executed';
+      if (approvalStatus !== 'approved') return 'not_approved';
+      approvalStatus = 'executed';
+      return 'claimed';
+    },
+    async writeAudit(input) {
+      audits.push(input.action);
+    },
+    async publishEvent() {},
+  };
+
+  return {
+    store,
+    getTaskStatus: () => taskStatus,
+    setApprovalStatus: (s: 'pending' | 'approved' | 'denied' | 'executed') => {
+      approvalStatus = s;
+    },
+    audits,
+  };
+}
+
+describe('worker processor', () => {
+  it('skips dispatch when owner lease is invalid', async () => {
+    const mem = createMemoryStore({ leaseValid: false });
+    const client = new FakeMausBotClient();
+
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'email',
+        action: 'execute',
+      },
+      mem.store,
+      client,
+      5,
+    );
+
+    expect(mem.getTaskStatus()).toBe('queued');
+    expect(mem.audits).toContain('worker.skipped_invalid_lease');
+  });
+
+  it('pauses at waiting_for_approval and executes approved action idempotently', async () => {
+    const mem = createMemoryStore({
+      leaseValid: true,
+      simulateOutcome: 'approval_required',
+    });
+    const client = new FakeMausBotClient();
+
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'email',
+        action: 'execute',
+      },
+      mem.store,
+      client,
+      5,
+    );
+
+    expect(mem.getTaskStatus()).toBe('waiting_for_approval');
+    expect(mem.audits).toContain('approval.requested');
+
+    // Attempt resume WITHOUT approval -> blocked
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'email',
+        action: 'resume_after_approval',
+        approvalId: 'appr-1',
+        approved: true,
+        idempotencyKey: 'idem-key-1',
+      },
+      mem.store,
+      client,
+      5,
+    );
+    expect(mem.audits).toContain('approval.blocked_unapproved');
+    expect(mem.getTaskStatus()).toBe('waiting_for_approval');
+
+    // Approve once -> executed & completed
+    mem.setApprovalStatus('approved');
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'email',
+        action: 'resume_after_approval',
+        approvalId: 'appr-1',
+        approved: true,
+        idempotencyKey: 'idem-key-1',
+      },
+      mem.store,
+      client,
+      5,
+    );
+    expect(mem.getTaskStatus()).toBe('completed');
+    expect(mem.audits).toContain('approval.executed');
+
+    // Retry same job -> idempotent skip
+    await processWorkerJob(
+      {
+        ownerId: 'owner-1',
+        taskId: 'task-1',
+        runId: 'run-1',
+        agentKey: 'email',
+        action: 'resume_after_approval',
+        approvalId: 'appr-1',
+        approved: true,
+        idempotencyKey: 'idem-key-1',
+      },
+      mem.store,
+      client,
+      5,
+    );
+    expect(mem.audits).toContain('approval.idempotent_skip');
+  });
+});

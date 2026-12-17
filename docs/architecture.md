@@ -1,0 +1,59 @@
+# Agent Hub — Architecture
+
+## Overview
+
+Agent Hub exposes **one** public web application at `https://agent.<YOUR_DOMAIN>` behind Caddy (`infra/proxy/Caddyfile`). All internal services (`web`, `api`, `worker`, `mongo`, `redis`, `mausbot`) run on a private internal Docker network (`agent_hub_internal`) with no host port bindings.
+
+```text
+Browser (HTTPS)
+   │
+   ▼
+[ Caddy Proxy :80/:443 ]
+   ├── /api/* , /health ──▶ [ Express API :4000 ] ◀──SSE──▶ [ Redis Pub/Sub ]
+   └── /*               ──▶ [ React SPA (Nginx :8080) ]        ▲
+                                 │                               │
+                            BullMQ Enqueue                       │
+                                 ▼                               │
+                            [ Redis :6379 ] ──▶ [ BullMQ Worker ]┘
+                                                       │
+                                                       ▼
+                                               [ MausBotClient ]
+                                                ├── FakeMausBotClient (default)
+                                                └── LiveMausBotClient (feature-flagged)
+```
+
+## Security & Authorization
+
+- **Single-Owner Auth**: Argon2id password hashing (`argon2`), HTTP-only `SameSite` session cookies (`agent_hub_session`), and session-bound HMAC-SHA256 CSRF protection (`X-CSRF-Token` + `agent_hub_csrf`).
+- **Owner Scoping**: Every MongoDB query on `agents`, `memories`, `tasks`, `runs`, `approvals`, and `audit_logs` filters by `ownerId`.
+- **Log Redaction**: `redactSensitive()` in `@agent-hub/shared` strips passwords, tokens, cookies, API keys, and `Bearer` headers before writing logs or audit metadata.
+- **Least-Privilege MongoDB**: `infra/mongo/init-app-user.js` creates `agenthub_app` with `readWrite` on `agent_hub` only.
+
+## Agent Mode & Short-Lived Lease
+
+1. Owner explicitly turns **Agent Mode** on via `POST /api/agent-mode/toggle`.
+2. API sets `enabled = true` and `leaseExpiresAt = now + AGENT_LEASE_TTL_SECONDS`.
+3. Dashboard sends heartbeats (`POST /api/agent-mode/heartbeat`) every 20s to renew the lease.
+4. Worker verifies `isOwnerLeaseValid(ownerId)` before dispatching and during polling. If the lease expires (and `keepAgentsActiveOnClose` is `false`), new jobs are skipped and active work is interrupted.
+5. Explicit **Sign Out** (`POST /api/auth/logout`) always disables Agent Mode, removes queued BullMQ jobs for the owner, and calls `mausbotClient.interruptTask()` on active runs.
+
+## Task State Machine & Approval Idempotency
+
+```text
+draft ──▶ queued ──▶ running ──▶ waiting_for_approval ──▶ running ──▶ completed
+  │         │           │                  │
+  └─────────┴───────────┴──────────────────┴──▶ cancelled | failed
+```
+
+- Side-effecting actions pause at `waiting_for_approval` and create an `Approval` record with a unique `idempotencyKey`.
+- When the owner clicks **Allow once**, the worker atomically claims the approval (`approved -> executed` via `findOneAndUpdate`). Retries of the same BullMQ job see `status === 'executed'` and skip re-executing the external action.
+
+## MausBot Adapter Boundary
+
+`MausBotClient` (`packages/mausbot-client`) decouples Agent Hub from OpenMausBot:
+- `FakeMausBotClient`: Full local/test implementation supporting streamed progress logs, success, failure, approval-required, idempotent resume, and interruption.
+- `LiveMausBotClient`: Feature-flagged client (`MAUSBOT_MODE=live` & `MAUSBOT_LIVE_ENABLED=true`) that uses only documented OpenMausBot CLI commands (`openmausbot --version`, `openmausbot account status`, `openmausbot mcp`) and provider CLI status checks. It reports 6 explicit readiness states (`engine_unavailable`, `server_not_connected`, `provider_login_missing`, `codex_connected`, `claude_connected`, `ready`) and retains a safe `needs_setup` state when cross-container MCP dispatch is not yet attached.
+
+### Private OpenMausBot Server Container
+
+In `docker-compose.yml`, the `mausbot` service runs the official `ghcr.io/milind-soni/openmausbot` image (Node 24+ runtime, `init: true`, `shm_size: 512m`, `OMB_PORT=8799`, `mausbot_data:/data`) on the private `agent_hub_internal` Docker network with no host port bindings. Per OpenMausBot's loopback-trust invariant, the server listens on `127.0.0.1:8799` inside its container.

@@ -1,0 +1,10 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+dialog::backdrop {
+  background: rgba(9, 9, 11, 0.75);
+  backdrop-filter: blur(4px);
+}

@@ -1,0 +1,16 @@
+services:
+  proxy:
+    environment:
+      APP_DOMAIN: https://${APP_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+
+  api:
+    environment:
+      NODE_ENV: production
+      APP_ORIGIN: https://${APP_DOMAIN}
+      COOKIE_SECURE: 'true'
+      COOKIE_SAME_SITE: strict
+
+  worker:
+    environment:
+      NODE_ENV: production

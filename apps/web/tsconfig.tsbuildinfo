@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/api/client.test.ts","./src/api/client.ts","./src/components/approvaldrawer.tsx","./src/components/authscreen.tsx","./src/components/confirmdialog.tsx","./src/components/taskcomposer.tsx"],"version":"5.9.3"}

@@ -1,0 +1,173 @@
+networks:
+  agent_hub_public:
+    driver: bridge
+  agent_hub_internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  mongo_data:
+  mausbot_data:
+  caddy_data:
+  caddy_config:
+
+services:
+  proxy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-http://localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@localhost}
+    volumes:
+      - ./infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    networks:
+      - agent_hub_public
+      - agent_hub_internal
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://localhost:8080/']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent_hub_internal
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      API_PORT: 4000
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost}
+      SESSION_SECRET: ${SESSION_SECRET}
+      CSRF_SECRET: ${CSRF_SECRET}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
+      AGENT_LEASE_TTL_SECONDS: ${AGENT_LEASE_TTL_SECONDS:-60}
+      MONGO_URI: mongodb://${MONGO_APP_USERNAME:-agenthub_app}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGO_DB_NAME:-agent_hub}?authSource=${MONGO_DB_NAME:-agent_hub}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      SMTP_HOST: ${SMTP_HOST:-mailhog}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-Agent Hub <noreply@localhost>}
+      EMAIL_VERIFICATION_REQUIRED: ${EMAIL_VERIFICATION_REQUIRED:-false}
+      MAUSBOT_MODE: ${MAUSBOT_MODE:-fake}
+      MAUSBOT_LIVE_ENABLED: ${MAUSBOT_LIVE_ENABLED:-false}
+      MAUSBOT_CLI_PATH: ${MAUSBOT_CLI_PATH:-openmausbot}
+      MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mausbot:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://localhost:4000/health']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent_hub_internal
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      MONGO_URI: mongodb://${MONGO_APP_USERNAME:-agenthub_app}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGO_DB_NAME:-agent_hub}?authSource=${MONGO_DB_NAME:-agent_hub}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      MAUSBOT_MODE: ${MAUSBOT_MODE:-fake}
+      MAUSBOT_LIVE_ENABLED: ${MAUSBOT_LIVE_ENABLED:-false}
+      MAUSBOT_CLI_PATH: ${MAUSBOT_CLI_PATH:-openmausbot}
+      MAUSBOT_REQUEST_TIMEOUT_MS: ${MAUSBOT_REQUEST_TIMEOUT_MS:-10000}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mausbot:
+        condition: service_healthy
+    networks:
+      - agent_hub_internal
+
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_DB_NAME: ${MONGO_DB_NAME:-agent_hub}
+      MONGO_APP_USERNAME: ${MONGO_APP_USERNAME:-agenthub_app}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD}
+    volumes:
+      - mongo_data:/data/db
+      - ./infra/mongo/init-app-user.js:/docker-entrypoint-initdb.d/init-app-user.js:ro
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent_hub_internal
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ['sh', '-c', 'exec redis-server --requirepass "$REDIS_PASSWORD"']
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ['CMD', 'sh', '-c', 'redis-cli -a "$REDIS_PASSWORD" ping | grep -q PONG']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent_hub_internal
+
+  mausbot:
+    image: ${OMB_IMAGE:-ghcr.io/milind-soni/openmausbot:latest}
+    restart: unless-stopped
+    init: true
+    shm_size: 512m
+    environment:
+      OMB_PORT: '8799'
+      OMB_SERVER_NAME: ${OMB_SERVER_NAME:-agent-hub-mausbot}
+    volumes:
+      - mausbot_data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -sf http://127.0.0.1:8799/api/health | grep -q openmausbot']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - agent_hub_internal
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    profiles: ['local-mail']
+    restart: unless-stopped
+    networks:
+      - agent_hub_internal

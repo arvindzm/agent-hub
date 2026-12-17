@@ -1,0 +1,25 @@
+{
+  email {$ACME_EMAIL:admin@localhost}
+}
+
+{$APP_DOMAIN:http://localhost} {
+  encode gzip zstd
+
+  header {
+    X-Content-Type-Options nosniff
+    X-Frame-Options DENY
+    Referrer-Policy strict-origin-when-cross-origin
+  }
+
+  handle /api/* {
+    reverse_proxy api:4000
+  }
+
+  handle /health {
+    reverse_proxy api:4000
+  }
+
+  handle {
+    reverse_proxy web:8080
+  }
+}
